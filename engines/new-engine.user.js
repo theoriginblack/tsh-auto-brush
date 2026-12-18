@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         TSH自动刷课
-// @version      2.3.2
+// @version      2.4.0
 // @namespace    wasd258-jpg.tsh-autobrush
-// @description  清华社英语在线自动刷课（双引擎版）。自动识别站点版本：新版 /course_center/reader/ 与旧站 /legacy/ 均支持，装一次即可。功能：自动答题+章节推进+查成绩+学习时长保活。新版支持单选/多选/判断/填空/下拉/拖拽；语音题需真人录音。含结构自检。
+// @description  清华社英语在线自动刷课（双引擎版）。自动识别站点版本：新版 /course_center/reader/ 与旧站 /legacy/ 均支持，装一次即可。功能：自动答题+章节推进+查成绩+学习时长保活+媒体后台播放/多开/倍速。新版支持单选/多选/判断/填空/下拉/拖拽；语音题需真人录音。含结构自检。
 // @author       WASD258-jpg
 // @match        *://www.tsinghuaelt.com/*
 // @run-at       document-idle
@@ -26,7 +26,7 @@
 (function () {
 'use strict';
 
-const SCRIPT_VERSION = '2.3.2'; // 与 @version 保持一致
+const SCRIPT_VERSION = '2.4.0'; // 与 @version 保持一致
 
 // ============================================================================
 // 1. 新站契约常量（逆向自线上产物，构建版本 20260930165203）
@@ -2741,7 +2741,7 @@ const STUDY_ACTIVITY_EVENTS = ['mousemove', 'wheel', 'keydown', 'scroll'];
 let studyTimer = null;
 let studyCount = 0;
 
-function keepAliveTick() {
+function dispatchStudyActivity() {
     // 派发 capture 阶段的用户活动事件（站点以 {capture:true, passive:true} 监听）
     for (const name of STUDY_ACTIVITY_EVENTS) {
         try {
@@ -2753,6 +2753,10 @@ function keepAliveTick() {
             window.dispatchEvent(ev);
         } catch (e) { /* 事件构造失败不致命 */ }
     }
+}
+
+function keepAliveTick() {
+    dispatchStudyActivity();
     studyCount++;
     status('保活中 第' + studyCount + ' 次（防 10 分钟空闲熔断，站点自身每 10s 上报）');
 }
@@ -2780,6 +2784,327 @@ async function reportStudyTimeOnce() {
     if (!r || !r.catalogId) return false;
     const resp = await apiSaveStudyTime(r.bizId, r.contentType, r.catalogId);
     return !!(resp && resp.code === 200);
+}
+
+// ============================================================================
+// 9a. 媒体播放增强（后台播放 / 多开 / 倍速）—— 依据站点判定机制
+// ============================================================================
+//
+// 现行站点（2026-12-15 构建 20261215141100）的判定：
+//   · 音视频内容：播放进度 > 50% 时，组件调用 onSubmitCourseLearningContent 完成
+//     （UnitAudioVideoPreview / UnitArticleLearningPagePreview 的 progress > 50）。
+//   · 文本 / 双语言页：进入视口并持续 1s，由 IntersectionObserver 完成。
+//   · 学习时长：阅读器每 10s 上报，要求 10 分钟内有用户活动
+//     （mousedown/mousemove/wheel/keydown/touchstart/touchmove/scroll 重置），
+//     空闲 10 分钟即熔断。
+//   · 阅读器没有 visibilitychange/blur 监听；播放器只对「限制播放次数」的媒体
+//     做播放互斥（考试/作业），普通课程阅读器不受影响。
+//
+// 因此本模块只做三件事，不伪造媒体进度、不绕过 50% 判定：
+//   1) 调节 <audio>/<video> 的 playbackRate（可选 1 / 1.2 / 1.5 / 2.0，或跟随站点）；
+//   2) 后台/切窗口时媒体若被暂停则续播，并在媒体播放期间自动派发站点认可的活跃事件，
+//      避免 10 分钟空闲熔断（10s 时长上报仍由站点自己完成）；
+//   3) 自动刷课遇到媒体项时真实播放并按站点 >50% 判定推进；自动刷课状态按标签页隔离，
+//      配合“新窗口打开本节”即可多开并行播放。
+// ============================================================================
+const PLAYBACK_CFG_KEY = 'tsh_auto_brush_playback';
+const AUTO_MEDIA_TYPES = new Set([8, 9, 11, 12]); // Audio=8, Video=9, AudioPage=11, VideoPage=12
+const PLAYBACK_ALLOWED_RATES = [0, 1, 1.2, 1.5, 2]; // 0 = 跟随站点
+const DEFAULT_PLAYBACK_CONFIG = { rate: 0, background: true, autoPlayMedia: true };
+let playbackConfig = Object.assign({}, DEFAULT_PLAYBACK_CONFIG);
+let mediaAutoplayBlocked = false;
+
+function normalizePlaybackConfig(raw) {
+    const out = Object.assign({}, DEFAULT_PLAYBACK_CONFIG, (raw && typeof raw === 'object') ? raw : {});
+    const rate = Number(out.rate);
+    out.rate = PLAYBACK_ALLOWED_RATES.includes(rate) ? rate : 0;
+    out.background = out.background !== false;
+    out.autoPlayMedia = out.autoPlayMedia !== false;
+    return out;
+}
+function loadPlaybackConfig() {
+    try {
+        const s = localStorage.getItem(PLAYBACK_CFG_KEY);
+        if (s) playbackConfig = normalizePlaybackConfig(JSON.parse(s));
+    } catch (e) {}
+    return playbackConfig;
+}
+function savePlaybackConfig() {
+    try { localStorage.setItem(PLAYBACK_CFG_KEY, JSON.stringify(playbackConfig)); } catch (e) {}
+}
+function getPlaybackConfig() { return playbackConfig; }
+function setPlaybackConfig(patch) {
+    playbackConfig = normalizePlaybackConfig(Object.assign({}, playbackConfig, patch || {}));
+    savePlaybackConfig();
+    if (!playbackConfig.background) clearBackgroundResume();
+    try {
+        Array.from(document.querySelectorAll('audio, video')).forEach(m => {
+            watchMedia(m);
+            applyRateToMedia(m);
+        });
+    } catch (e) {}
+    updateMediaKeepAliveState();
+    return playbackConfig;
+}
+function mediaTargetRate() {
+    const r = Number(playbackConfig.rate);
+    return (Number.isFinite(r) && r > 0) ? r : null;
+}
+
+// “限制播放次数”的媒体（作业/考试）由站点严格管理：不调倍速、不续播。
+// 阅读器组件会在播放器所在 .res-item 内渲染 .zty-play-count / .zty-audio-play-count。
+function isLimitedMedia(media) {
+    try {
+        if (!media || typeof media.closest !== 'function') return false;
+        const box = media.closest('.res-item, .unit-media-preview, .article-media');
+        return !!(box && box.querySelector('.zty-play-count, .zty-audio-play-count'));
+    } catch (e) { return false; }
+}
+
+function applyRateToMedia(media) {
+    if (!media) return;
+    const rate = mediaTargetRate();
+    if (rate === null || isLimitedMedia(media)) return;
+    try {
+        if (Math.abs((Number(media.playbackRate) || 1) - rate) > 0.01) media.playbackRate = rate;
+        if (Math.abs((Number(media.defaultPlaybackRate) || 1) - rate) > 0.01) media.defaultPlaybackRate = rate;
+    } catch (e) {}
+}
+
+const _watchedMedia = new WeakSet();
+function watchMedia(media) {
+    if (!media || _watchedMedia.has(media)) return;
+    _watchedMedia.add(media);
+    // 站点播放器在 loadedmetadata 时会把 playbackRate 重置为自身状态（视频默认 1）；
+    // 在 play / canplay / ratechange 时再补一次，保证脚本选择的倍率最终生效。
+    ['loadedmetadata', 'canplay', 'play', 'playing', 'ratechange'].forEach(ev => {
+        try {
+            media.addEventListener(ev, function () {
+                applyRateToMedia(media);
+                updateMediaKeepAliveState();
+            });
+        } catch (e) {}
+    });
+    ['pause', 'ended'].forEach(ev => {
+        try { media.addEventListener(ev, function () { updateMediaKeepAliveState(); }); } catch (e) {}
+    });
+    applyRateToMedia(media);
+}
+
+function getPlayingMedia() {
+    let all = [];
+    try { all = Array.from(document.querySelectorAll('audio, video')); } catch (e) { return []; }
+    return all.filter(m => m && !m.paused && !m.ended && !isLimitedMedia(m));
+}
+
+let mediaKeepAliveTimer = null;
+function updateMediaKeepAliveState() {
+    const need = playbackConfig.background && isReaderPage() && getPlayingMedia().length > 0;
+    if (need && !mediaKeepAliveTimer) {
+        // 媒体播放期间自动保持“有交互”，让站点自身的 10s 时长上报不因 10 分钟空闲熔断。
+        mediaKeepAliveTimer = setInterval(function () {
+            if (!(playbackConfig.background && isReaderPage() && getPlayingMedia().length > 0)) {
+                updateMediaKeepAliveState();
+                return;
+            }
+            dispatchStudyActivity();
+        }, STUDY_ACTIVITY_INTERVAL_MS);
+        dispatchStudyActivity();
+    } else if (!need && mediaKeepAliveTimer) {
+        clearInterval(mediaKeepAliveTimer);
+        mediaKeepAliveTimer = null;
+    }
+}
+
+// 后台/切窗口续播：切走时记录正在播放的媒体，若站点/播放器随后暂停则短暂重试播放。
+// 只重试原本正在播放的媒体；用户主动暂停不会在可见状态下被抢回。
+let backgroundResumeMedia = new Set();
+let backgroundResumeTimers = [];
+let backgroundResumeArmed = false;
+
+function clearBackgroundResume() {
+    if (backgroundResumeTimers.length) {
+        backgroundResumeTimers.forEach(t => clearTimeout(t));
+        backgroundResumeTimers = [];
+    }
+    backgroundResumeMedia = new Set();
+    backgroundResumeArmed = false;
+}
+function onBackgroundLoss() {
+    if (!playbackConfig.background) return;
+    const playing = getPlayingMedia().filter(m => m && m.isConnected !== false);
+    if (!playing.length) return;
+    clearBackgroundResume();
+    backgroundResumeMedia = new Set(playing);
+    backgroundResumeArmed = true;
+    [250, 1000, 3000, 6000].forEach(ms => {
+        const t = setTimeout(function () {
+            if (!backgroundResumeArmed || !playbackConfig.background) return;
+            backgroundResumeMedia.forEach(m => {
+                if (!m || m.isConnected === false || m.ended || isLimitedMedia(m)) return;
+                // 站点切换章节时会把媒体 currentTime 重置为 0；不要误把旧媒体重新拉起来。
+                if (!(Number(m.currentTime) > 0.1)) return;
+                if (m.paused && typeof m.play === 'function') {
+                    try {
+                        const p = m.play();
+                        if (p && typeof p.catch === 'function') p.catch(() => {});
+                    } catch (e) {}
+                }
+            });
+        }, ms);
+        backgroundResumeTimers.push(t);
+    });
+}
+
+let playbackControllerStarted = false;
+let mediaScanTimer = null;
+function scheduleMediaScan() {
+    if (mediaScanTimer) return;
+    mediaScanTimer = setTimeout(function () {
+        mediaScanTimer = null;
+        scanMedia();
+    }, 250);
+}
+function scanMedia() {
+    if (!isReaderPage()) return;
+    let list = [];
+    try { list = Array.from(document.querySelectorAll('audio, video')); } catch (e) {}
+    list.forEach(m => { watchMedia(m); applyRateToMedia(m); });
+    updateMediaKeepAliveState();
+}
+function initPlaybackController() {
+    if (playbackControllerStarted) return;
+    playbackControllerStarted = true;
+    try {
+        if (typeof MutationObserver !== 'undefined' && document.body) {
+            const mo = new MutationObserver(function () { scheduleMediaScan(); });
+            mo.observe(document.body, { childList: true, subtree: true });
+        }
+    } catch (e) {}
+    try {
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) onBackgroundLoss(); else clearBackgroundResume();
+        }, { capture: true });
+    } catch (e) {}
+    try {
+        window.addEventListener('blur', function () {
+            if (!document.hidden) onBackgroundLoss();
+        }, { capture: true });
+    } catch (e) {}
+    try {
+        window.addEventListener('focus', function () { clearBackgroundResume(); }, { capture: true });
+    } catch (e) {}
+    try {
+        window.addEventListener('textbook-preview:page-change', function () {
+            clearBackgroundResume();
+            scheduleMediaScan();
+        });
+    } catch (e) {}
+    scheduleMediaScan();
+}
+
+// 当前 contentId 对应的内容 DOM（优先），避免误操作 SPA 留在 DOM 中的隐藏旧章节媒体。
+function getCurrentContentRoot() {
+    const r = parseReaderRoute();
+    if (r && r.contentId) {
+        try {
+            const el = $1('.content-item[data-content-id="' + String(r.contentId) + '"]');
+            if (el) return el;
+        } catch (e) {}
+    }
+    return $1(SEL.readerRoot) || document;
+}
+function getContentMediaElements() {
+    const root = getCurrentContentRoot();
+    let list = [];
+    try { list = Array.from(root.querySelectorAll('audio, video')); } catch (e) { return []; }
+    const isItem = !!(root && root.classList && root.classList.contains('content-item'));
+    if (!isItem) {
+        const visible = list.filter(isElementVisible);
+        if (visible.length) list = visible;
+    }
+    return list;
+}
+
+// 自动刷课处理“媒体内容页”：真实播放到站点阈值（>50%）后再推进。
+// 返回 'done'（可推进）/ 'wait'（播放中或等待媒体加载）/ 'stop'（章节切换）
+// / null（不是媒体页，走原逻辑）。
+async function handleMediaContent(route, runId) {
+    if (!playbackConfig.autoPlayMedia || !route || !route.contentId) return null;
+    throwIfCancelled(runId);
+
+    const st = getAutoRun();
+    const targetIsMedia = !!(st && st.active && st.currentContentId &&
+        String(st.currentContentId) === String(route.contentId) &&
+        AUTO_MEDIA_TYPES.has(Number(st.currentType)));
+
+    let media = getContentMediaElements();
+    let hasBox = false;
+    try {
+        const root = getCurrentContentRoot();
+        hasBox = !!(root && root.querySelector && root.querySelector('.unit-media-preview, .article-media'));
+    } catch (e) {}
+    if (!media.length) {
+        if (targetIsMedia || hasBox) {
+            status('媒体内容加载中（等待音视频元素）...');
+            return 'wait';
+        }
+        return null;
+    }
+
+    mediaAutoplayBlocked = false;
+    media.forEach(m => {
+        watchMedia(m);
+        applyRateToMedia(m);
+        if (m.paused && !m.ended && typeof m.play === 'function') {
+            try {
+                const p = m.play();
+                if (p && typeof p.catch === 'function') {
+                    p.catch(() => { mediaAutoplayBlocked = true; });
+                }
+            } catch (e) { mediaAutoplayBlocked = true; }
+        }
+    });
+
+    let maxProgress = 0;
+    let anyEnded = false;
+    media.forEach(m => {
+        if (m.ended) { anyEnded = true; maxProgress = 100; }
+        const d = Number(m.duration);
+        const c = Number(m.currentTime) || 0;
+        if (Number.isFinite(d) && d > 0) {
+            const p = Math.min(100, Math.max(0, c / d * 100));
+            if (p > maxProgress) maxProgress = p;
+        }
+    });
+
+    if (anyEnded || maxProgress > 50) {
+        status('媒体播放进度 ' + Math.floor(maxProgress) + '%（站点判定：>50% 即完成）');
+        // 给站点自己的完成队列留一点时间，再用同一接口兜底标记；随后才允许推进。
+        await sleep(rnd(600, 900), runId);
+        throwIfCancelled(runId);
+        if (!isRouteStill(route)) {
+            stopRun('检测到页面章节已切换，已停止操作以防数据错配', runId);
+            return 'stop';
+        }
+        if (route.catalogId) await apiMarkContentDone(route.bizId, route.catalogId, route.contentId || 0, runId);
+        throwIfCancelled(runId);
+        return 'done';
+    }
+
+    const rate = playbackConfig.rate > 0 ? playbackConfig.rate + 'x' : '跟随站点';
+    status('媒体播放中 ' + Math.floor(maxProgress) + '%（>50% 完成）· 倍速 ' + rate
+        + (mediaAutoplayBlocked ? ' · 自动播放被拦截，请点一下页面' : ''));
+    return 'wait';
+}
+
+// 自动刷课跳过非习题项的判定。开启“自动刷课播放音视频”后，媒体类型不再直接标记完成。
+function shouldSkipTarget(type) {
+    if (type === undefined || type === null) return false;
+    const n = Number(type);
+    if (n === 14) return false;                                   // 习题项必须进入
+    if (playbackConfig.autoPlayMedia && AUTO_MEDIA_TYPES.has(n)) return false; // 媒体项真实播放
+    return true;
 }
 
 // ============================================================================
@@ -2918,8 +3243,10 @@ function formatScore(d) {
 // 而且一节处理完就停住，不会自动去下一节。本模块补上「像旧站那样，进了课程就能
 // 从进度不足处自动往下刷」的能力。
 //
-// 【机制】状态存 localStorage，因为跨节推进靠 location.href 导航，页面会整页重载、
-// 脚本重新注入 —— 必须靠持久化状态恢复「正在自动刷」这件事。
+// 【机制】状态存 sessionStorage（每标签页/窗口独立），因为跨节推进靠 location.href 导航，
+// 页面会整页重载、脚本重新注入 —— 必须靠持久化状态恢复「正在自动刷」这件事。
+// v2.4.0 起改用 sessionStorage：同一浏览器开多个标签页/窗口时，各自维护自己的
+// done 集合与起始锚点，互不覆盖，从而支持“浏览器多开播放”。
 //
 // 【遍历单位是 contentId 而非 catalogId】实测一个 catalog 下挂着多个内容项：
 //   catalog 13053 → contentId 23882(type4) / 23883(type14) / 23884(type6)
@@ -2927,6 +3254,13 @@ function formatScore(d) {
 
 const AUTO_RUN_KEY = 'tsh_auto_run';
 const IGNORE_PROGRESS_KEY = 'tsh_ignore_progress';
+
+function getAutoRunStore() {
+    try {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage) return sessionStorage;
+    } catch (e) {}
+    try { return localStorage; } catch (e) { return null; }
+}
 
 function getIgnoreProgress() {
     try {
@@ -2941,7 +3275,8 @@ function setIgnoreProgress(v) {
 
 function getAutoRun() {
     try {
-        const s = localStorage.getItem(AUTO_RUN_KEY);
+        const store = getAutoRunStore();
+        const s = store ? store.getItem(AUTO_RUN_KEY) : null;
         return s ? JSON.parse(s) : null;
     } catch (e) { return null; }
 }
@@ -2950,8 +3285,10 @@ function setAutoRun(v, runId) {
     // 只有当前有效任务（或外部无 runId 调用）才允许写入持久化运行状态，防止旧任务在 stopRun 后复活
     if (runId && isRunCancelled(runId)) return false;
     try {
-        if (v) localStorage.setItem(AUTO_RUN_KEY, JSON.stringify(v));
-        else localStorage.removeItem(AUTO_RUN_KEY);
+        const store = getAutoRunStore();
+        if (!store) return false;
+        if (v) store.setItem(AUTO_RUN_KEY, JSON.stringify(v));
+        else store.removeItem(AUTO_RUN_KEY);
         return true;
     } catch (e) { return false; }
 }
@@ -3162,14 +3499,18 @@ async function autoAdvance(_depth, runId) {
         status('目标 ' + next.contentId + ' 跳转未生效，已跳过并查找下一项...');
         return autoAdvance(depth + 1, runId);
     }
-    // 非习题项（type !== 14，如文本/音频/图片头）直接调接口标为完成并跳过，避免为同章不同 contentId 多刷新一次整页
-    if (next.type !== undefined && next.type !== null && Number(next.type) !== 14 && depth < 30) {
+    // 非习题项：文本/图片/附件等仍直接调接口标为完成并跳过；
+    // 但开启“自动刷课播放音视频”后，音视频类型（Audio/Video/AudioPage/VideoPage）
+    // 不再跳过，而是进入阅读器真实播放，按站点 >50% 判定完成后由 doOneRound 推进。
+    if (shouldSkipTarget(next.type) && depth < 30) {
         if (next.catalogId) await apiMarkContentDone(courseId, next.catalogId, next.contentId, runId);
         throwIfCancelled(runId);
         if (!(getAutoRun() || {}).active) return false;
         st.done = Array.from(new Set((st.done || []).concat([String(next.contentId)])));
         st.startCatalogId = next.catalogId;
         st.startContentId = null;
+        st.currentContentId = null;
+        st.currentType = null;
         setAutoRun(st, runId);
         log('跳过非习题项（免整页刷新）', { catalogId: next.catalogId, contentId: next.contentId, type: next.type });
         await sleep(rnd(120, 220), runId);
@@ -3181,6 +3522,9 @@ async function autoAdvance(_depth, runId) {
     st.startCatalogId = next.catalogId;
     st.startContentId = null;
     throwIfCancelled(runId);
+    // 记录本次跳转目标，下一页面据此识别“这是媒体项，需要真实播放”
+    st.currentContentId = next.contentId;
+    st.currentType = next.type;
     setAutoRun(st, runId);
     log('autoAdvance 跳转', { from: r && r.contentId, to: targetKey, title: next.title });
     status('自动刷课 → 下一节：' + String(next.title).slice(0, 18)
@@ -3201,7 +3545,8 @@ async function startAutoRun(runId) {
         return false;
     }
     const ignoreProgress = getIgnoreProgress();
-    const st = { active: true, courseId: courseId, done: [], stuck: 0, ignoreProgress: ignoreProgress };
+    const st = { active: true, courseId: courseId, done: [], stuck: 0, ignoreProgress: ignoreProgress,
+        currentContentId: null, currentType: null };
     // 记录当前起始位置，避免从中间启动时跳回开头（兼容 DOM 激活节点，防 SPA 翻页不改 URL）
     const r = parseReaderRoute();
     const activeChap = $1('.chapter-section.active, .chapter-section.course.active, .chapter-section[data-active="true"]');
@@ -3217,6 +3562,10 @@ async function startAutoRun(runId) {
 
     if (r) {
         // 已在阅读器：先处理当前节，其尾部会自动推进
+        st.currentContentId = r.contentId || null;
+        // 从中间章节直接启动时拿不到内容类型；handleMediaContent 会按 DOM 中的媒体元素兜底识别
+        st.currentType = null;
+        setAutoRun(st, runId);
         status('自动刷课已启动（先处理当前节，再自动往下' + (ignoreProgress ? '·无视完成度' : '') + '）');
         return true;
     }
@@ -3230,6 +3579,11 @@ async function startAutoRun(runId) {
     status('自动刷课 → 首节：' + String(next.title).slice(0, 18));
     await sleep(rnd(400, 700), runId);
     if (!(getAutoRun() || {}).active) return false;
+    const latest = getAutoRun() || st;
+    latest.currentContentId = next.contentId;
+    latest.currentType = next.type;
+    setAutoRun(latest, runId);
+    throwIfCancelled(runId);
     gotoContent(courseId, next.catalogId, next.contentId, runId);
     return 'navigated';
 }
@@ -3810,6 +4164,16 @@ async function doOneRound(runId) {
         return 'done';
     }
 
+    // 1.5) 媒体内容（无题）：开启“自动刷课播放音视频”时真实播放，按站点 >50% 判定。
+    //      未开启 / 不是媒体页时返回 null，继续走原来的“标记完成 + 翻页”逻辑。
+    {
+        const mediaResult = await handleMediaContent(route, runId);
+        throwIfCancelled(runId);
+        if (mediaResult === 'stop') return 'stop';
+        if (mediaResult === 'wait') { noProgressRounds = 0; return 'wait'; }
+        if (mediaResult === 'done') { noProgressRounds = 0; return 'done'; }
+    }
+
     // 2) 无题（阅读类内容）：标记完成 + 翻页
     if (route.catalogId) {
         await apiMarkContentDone(route.bizId, route.catalogId, route.contentId || 0, runId);
@@ -3915,8 +4279,9 @@ function mkUI() {
         '.b6-btn { display: block; width: 100%; padding: 9px; border-radius: 6px; cursor: pointer; font-size: 13px; border: 1px solid; transition: all .15s; }',
         '#b6-start { background: #3D6B99; color: #fff; border-color: #3D6B99; font-weight: 600; margin-bottom: 6px; }',
         '#b6-start:hover { background: #33587E; }',
-        '#b6-one, #b6-score, #b6-farm, #b6-check { background: #fff; color: #33587E; border-color: #CBD6E0; margin-bottom: 6px; }',
-        '#b6-one:hover, #b6-score:hover, #b6-farm:hover, #b6-check:hover { background: #E9EEF3; }',
+        '#b6-one, #b6-score, #b6-farm, #b6-check, #b6-open-window { background: #fff; color: #33587E; border-color: #CBD6E0; margin-bottom: 6px; }',
+        '#b6-one:hover, #b6-score:hover, #b6-farm:hover, #b6-check:hover, #b6-open-window:hover { background: #E9EEF3; }',
+        '#b6-rate { margin-bottom: 6px; }',
         '#b6-out { margin-top: 6px; padding: 8px 9px; background: #F7F9FB; border: 1px dashed #CBD6E0; border-radius: 6px; font: 11px/1.55 Consolas,monospace; white-space: pre-wrap; word-break: break-all; color: #2B3A49; display: none; max-height: 320px; overflow: auto; }',
         '.b6-in { width: 100%; padding: 6px 8px; font-size: 12px; margin-bottom: 5px; border: 1px solid #D5DEE6; border-radius: 4px; background: #fff; color: #2B3A49; }',
         '.b6-label { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; font-size: 12px; color: #33587E; cursor: pointer; }',
@@ -3945,6 +4310,20 @@ function mkUI() {
         '    <button id="b6-start" class="b6-btn">开始刷课</button>' +
         '    <button id="b6-one" class="b6-btn">做一轮</button>' +
         '    <label class="b6-label" style="margin:6px 0 0;font-size:11.5px;color:#4A5F73"><input type="checkbox" id="b6-ignore-progress"> 无视目录完成度（100% 也进入）</label>' +
+        '  </div>' +
+        '  <div class="b6-group">' +
+        '    <div class="b6-glabel">Playback · 播放</div>' +
+        '    <select id="b6-rate" class="b6-in" title="媒体倍速">' +
+        '      <option value="0">跟随站点倍速</option>' +
+        '      <option value="1">1.0x</option>' +
+        '      <option value="1.2">1.2x</option>' +
+        '      <option value="1.5">1.5x</option>' +
+        '      <option value="2">2.0x</option>' +
+        '    </select>' +
+        '    <label class="b6-label"><input type="checkbox" id="b6-bg-play"> 后台保持播放（切后台/切窗口不暂停）</label>' +
+        '    <label class="b6-label"><input type="checkbox" id="b6-media-play"> 自动刷课播放音视频（>50% 完成）</label>' +
+        '    <button id="b6-open-window" class="b6-btn">新窗口打开本节（多开）</button>' +
+        '    <p style="font-size:10.5px;color:#7A8EA0;margin-top:2px">多开时每个标签页独立运行；自动刷课状态不再互相覆盖。</p>' +
         '  </div>' +
         '  <div class="b6-group">' +
         '    <div class="b6-glabel">Data · 数据</div>' +
@@ -4054,6 +4433,41 @@ function mkUI() {
         igEl.addEventListener('change', () => {
             setIgnoreProgress(igEl.checked);
             status(igEl.checked ? '已开启：无视目录完成度（100% 也进入）' : '已关闭：仅刷未完成目录');
+        });
+    }
+    const rateEl = $1('#b6-rate');
+    if (rateEl) {
+        rateEl.value = String(playbackConfig.rate);
+        rateEl.addEventListener('change', () => {
+            setPlaybackConfig({ rate: Number(rateEl.value) });
+            const r = playbackConfig.rate;
+            status('媒体倍速：' + (r > 0 ? r + 'x（已应用到当前音视频）' : '跟随站点'));
+        });
+    }
+    const bgPlayEl = $1('#b6-bg-play');
+    if (bgPlayEl) {
+        bgPlayEl.checked = playbackConfig.background !== false;
+        bgPlayEl.addEventListener('change', () => {
+            setPlaybackConfig({ background: bgPlayEl.checked });
+            status(bgPlayEl.checked ? '后台播放已开启（切后台/切窗口自动续播）' : '后台播放已关闭');
+        });
+    }
+    const mediaPlayEl = $1('#b6-media-play');
+    if (mediaPlayEl) {
+        mediaPlayEl.checked = playbackConfig.autoPlayMedia !== false;
+        mediaPlayEl.addEventListener('change', () => {
+            setPlaybackConfig({ autoPlayMedia: mediaPlayEl.checked });
+            status(mediaPlayEl.checked
+                ? '自动刷课将真实播放音视频（按站点 >50% 判定完成）'
+                : '自动刷课仍直接标记非习题项完成（不播放媒体）');
+        });
+    }
+    const openWinEl = $1('#b6-open-window');
+    if (openWinEl) {
+        openWinEl.addEventListener('click', () => {
+            // noopener：新标签页不会继承本标签页的 sessionStorage，多开时自动刷课状态互相独立。
+            window.open(location.href, '_blank', 'noopener');
+            status('已请求在新窗口/标签打开本节（若未出现请允许弹出窗口）');
         });
     }
     $1('#b6-one').addEventListener('click', async () => {
@@ -4204,6 +4618,10 @@ function mkUI() {
         status(env.msg);
     }
 }
+
+// 播放设置与媒体控制器（后台/多开/倍速）
+try { loadPlaybackConfig(); } catch (e) {}
+initPlaybackController();
 
 // SPA 路由变化时不重建 UI（面板是 fixed 常驻）
 setTimeout(mkUI, 1500);

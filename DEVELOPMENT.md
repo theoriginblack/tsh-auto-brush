@@ -1140,7 +1140,7 @@ HTML 里也搜不到 19 位数字。所以「从列表页开刷」还缺一个�
 | 定位未完成处 | `/course/{id}/catalog/list/with/progress` 拿 566 个节点带 progress，取第一个 `progress < 100` 的**叶子** |
 | catalog → content | 叶子只给 catalogId，再调 `/textbook/course/{biz}/content/{catalogId}/list` 取内容项 |
 | 遍历单位 | **contentId**，不是 catalogId —— 实测一个 catalog 下挂多个内容项（13053 → 23882/23883/23884） |
-| 跨页推进 | `location.href` 整页跳转 + 状态存 localStorage，页面重载后自动恢复 |
+| 跨页推进 | `location.href` 整页跳转 + 状态存 sessionStorage（v2.4.0 起按标签页隔离，旧版为 localStorage），页面重载后自动恢复 |
 | 判重 | 记录已处理的 contentId 集合，避免服务端进度未及时更新导致原地打转 |
 | 列表页选课 | `/student/school/course` 取课程清单，面板加「Course · 课程」下拉（URL/DOM 都拿不到 id，只能这样） |
 
@@ -1251,3 +1251,55 @@ if (left.length) { stopRun('仍有 ' + left.length + ' 题无法作答…'); ret
 | 0.9.x | 右箭头全自动；降频；限流自动冷却 |
 | 0.7.x | 查成绩 + 刷时长 + AI 接入 |
 | 0.6.x | 基于 2026 实测 DOM 重写 |
+
+---
+
+## 14. 附录：v2.4.0 播放增强的站点依据（构建 20261215141100）
+
+> 本节是 2026-12-18 对线上 `www.tsinghuaelt.com` 当前构建（`window.__BUILD_VERSION__='20261215141100'`，
+> 入口 `/assets/index-Dn2c9fgb.js`，阅读器 `/assets/textbook-reader-BodkIXoU.js`，
+> 媒体组件在 `/assets/src-CK8RXPiB.js`）的静态核对。此前 §8bis 对应 20260930165203。
+
+### 14.1 完成判定
+
+- 音视频：`UnitAudioVideoPreview` 监听 `progressChange`，`progress > 50` 时调用
+  `onSubmitCourseLearningContent({catalogId, contentId})`；`UnitArticleLearningPagePreview`
+  （AudioPage/VideoPage/DoubleLanguagePage）同样在 `progress > 50` 时调用。进度 = `currentTime / duration * 100`。
+- 文本/双语言页：`[data-track-visibility="true"]` 由 IntersectionObserver 观察，持续
+  `visibilityDelay`（`textbook-reader` 传入 1s）后触发完成。
+- 附件：`UnitAnnexPreview` 挂载即上报。
+- 脚本侧 `handleMediaContent()` 以同样口径（`currentTime/duration > 50%` 或 `ended`）等待媒体完成，
+  超过阈值后调用同一 `/user/study/course/content/record` 接口兜底并推进。
+
+### 14.2 学习时长
+
+`textbook-reader` 组件：
+
+```js
+// 每 10s 上报，10 分钟无活动则跳过
+let last = Date.now();
+function tickActive(){ last = Date.now(); }
+function idle(){ return Date.now() - last >= 600000; }
+setInterval(() => { if (!idle() && onSaveStudyTime) onSaveStudyTime(currentCatalogId); }, 10000);
+['mousedown','mousemove','wheel','keydown','touchstart','touchmove','scroll']
+  .forEach(e => window.addEventListener(e, tickActive, { capture: true, passive: true }));
+```
+
+- 阅读器 **没有** `visibilitychange` / `blur` / `fullscreenchange` 监听（全站扫描亦无行为监控）。
+- 脚本媒体控制器在媒体播放期间每 60s 派发同样的活动事件，避免空闲熔断；不直接伪造时长上报。
+
+### 14.3 播放器与倍速
+
+- `<video class="zty-video">` 使用站点自绘控件；`<audio controls controlsList="nodownload noplaybackrate">`。
+- 视频自带倍速菜单选项 `2.0x / 1.5x / 1.25x / 1.0x / 0.5x`；`loadedmetadata` 时应用组件状态的倍速
+  （默认 1），因此脚本需在 `loadedmetadata` / `play` / `ratechange` 后重新应用目标倍率。
+- 仅当 `playCountContext.enabled` 且 `mediaPlayLimit` 生效（考试/作业的限制播放次数媒体）时，
+  播放器才做全局媒体互斥、禁用进度条，并在 audio 的 `ratechange` 把倍速重置为 1；
+  普通课程阅读器不限制。脚本通过 `.zty-play-count` / `.zty-audio-play-count` 识别并跳过这些受限媒体。
+- 多标签/多窗口：播放器互斥集合 `ok` 是页面内的 `Set`，阅读器无单实例锁，因此站点层面允许多开；
+  脚本把自动刷课状态放入每标签页的 `sessionStorage`，避免并发运行时 done 集合互相覆盖。
+
+### 14.4 测试
+
+`test/playback.test.js` 覆盖：倍速应用与持久化、媒体类型（8/9/11/12）判定、媒体 20% 等待 / 60% 完成、
+以及同一浏览器两个标签页的自动刷课状态隔离。

@@ -2,6 +2,29 @@
 
 本项目基于 [WASD258-jpg/tsh-auto-brush](https://github.com/WASD258-jpg/tsh-auto-brush) `v2.3.0`（GPL-3.0-only）修改并继续以 `GPL-3.0-only` 协议发布。
 
+## v2.4.0 (2026-12-18)
+
+### 新增
+- **媒体播放增强**（新版引擎；旧站逻辑不变）：读取页面内 `<audio>/<video>`，可按内置倍率 `1 / 1.2 / 1.5 / 2.0` 或「跟随站点」控制播放速度；站点播放器在 `loadedmetadata` 重置 `playbackRate` 后会重新应用。
+- **后台播放**：切后台/切窗口时记录正在播放的媒体，若被站点或播放器暂停则短暂重试续播；媒体播放期间自动派发站点认可的用户活动事件（mousemove/wheel/keydown/scroll），避免站点 10 分钟空闲熔断，站点自身的每 10s 时长上报仍由站点完成。
+- **多开播放**：自动刷课状态从 `localStorage` 改为按标签页隔离的 `sessionStorage`；新增面板「新窗口打开本节（多开）」按钮（`noopener`，新标签页不继承运行状态）。同一浏览器多标签/多窗口可各自独立运行、各自播放。
+- **自动刷课真实播放媒体**：开启「自动刷课播放音视频（>50% 完成）」后，媒体类型 `Audio(8) / Video(9) / AudioPage(11) / VideoPage(12)` 不再直接调用接口标记完成，而是进入阅读器自动播放；播放进度超过 50% 后（站点判定口径）才推进下一节。
+- **播放设置 UI**：面板新增 `Playback · 播放` 分组（倍速下拉、后台播放/自动刷课媒体播放开关、多开按钮），设置持久化在 `localStorage` 的 `tsh_auto_brush_playback`。
+
+### 依据（现行站点构建 20261215141100）
+- 音视频内容：`UnitAudioVideoPreview` / `UnitArticleLearningPagePreview` 在进度 `> 50` 时调用 `onSubmitCourseLearningContent` 完成；文本/双语言页由 IntersectionObserver 可见性（1s）完成。
+- 阅读器每 10s 调用一次 `saveStudyTime`，要求 10 分钟内有交互事件（`mousedown/mousemove/wheel/keydown/touchstart/touchmove/scroll`）；阅读器无 `visibilitychange`/`blur` 监听。
+- 播放器只在「限制播放次数」的媒体（考试/作业上下文）里暂停/限速；普通课程阅读器不禁用倍速。因此脚本对这类受限媒体（含 `.zty-play-count` / `.zty-audio-play-count`）跳过倍速与后台续播，避免干预考试/作业。
+- 播放倍速只加速音视频进度/完成判定，**不会**加速站点按真实时间累计的学习时长。
+
+### 与 v2.3.2 的集成
+- 新增的媒体处理路径接入 `runId` / `throwIfCancelled()`：`handleMediaContent(route, runId)`、等待媒体完成后的 `apiMarkContentDone(..., runId)`、`autoAdvance()` 的媒体目标分支和 `setAutoRun(st, runId)`。
+- 媒体页等待期间同样校验 `isRouteStill(route)`，防止 SPA 切章后把旧媒体页标记到新章节；自动刷课状态继续按标签页隔离。
+
+### 测试
+- 新增 `test/playback.test.js`（21 项）：倍速应用/持久化、构建产物 UI 控件与倍速选项、媒体类型判定、进度 20% 等待与 60% 完成、按标签页隔离的自动刷课状态。
+- 合并 v2.3.2 的 10 项并发/取消测试与既有测试，共 **286 项全绿**。
+
 ## v2.3.2 (2026-12-18)
 
 ### 修复（并发、取消与状态一致性）
