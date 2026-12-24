@@ -25,7 +25,7 @@ const OUT = path.join(REPO, 'tsh-auto-brush.user.js');
 const ENGINES = path.join(REPO, 'engines');
 
 const VERSION = fs.readFileSync(path.join(ENGINES, 'new-engine.user.js'), 'utf8')
-  .match(/@version\s+([\d.]+)/)[1];
+  .match(/@version\s+([\d.]+(?:-[\w.]+)?)/)[1];
 
 // ---------- 读取两个引擎源码 ----------
 function loadEngine(file) {
@@ -132,6 +132,7 @@ const META = `// ==UserScript==
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      *
 // @license      GPL-3.0-only
 // @icon         https://www.tsinghuaelt.com/favicon.ico

@@ -2,6 +2,24 @@
 
 本项目基于 [WASD258-jpg/tsh-auto-brush](https://github.com/WASD258-jpg/tsh-auto-brush) `v2.3.0`（GPL-3.0-only）修改并继续以 `GPL-3.0-only` 协议发布。
 
+## v2.4.0-fix (2026-12-24)
+
+### 修复（高优先级审计修复）
+- **试错与重做保留已有作答**：`retryUntilAnswer()` 与 `doOneRound()` 的 `redoList` 在点击 `Retry` 切回作答态后，先还原已答对客观题与 AI 主观题等既有作答到 DOM，仅对空白/未还原题补占位，移除无条件 `force = true` 覆写，避免混合节里 AI 主观题被 `'a'` 覆盖或留空撞站点提交门禁。
+- **单轮执行锁释放**：修复点击「做一轮」遇到 `stopRun()` 或跨页 `resumeAutoRun()` 抢占后 `oneBusy` 未释放导致「开始刷课」永久锁死的问题。
+- **旧站引擎沙箱兼容与密钥隔离**：元数据新增 `@grant unsafeWindow`，旧站引擎改经 `unsafeWindow` 访问宿主 `CryptoJS` / `XMLHttpRequest` / `player`；AI Key 与 GitHub Token 接入 `GM_getValue`/`GM_setValue` 隔离存储并走 `GM_xmlhttpRequest`；将 `#b6-reopen` 移出 `#b6-panel` 修复关闭后无法展开，`setBusy(true)` 不再禁用停止按钮。
+- **媒体自动播放拦截与受限媒体防护**：`handleMediaContent()` 入口先过滤 `.zty-play-count` / `.zty-audio-play-count` 受限媒体；等待 `m.play()` Promise 结算后再渲染状态，确保自动播放被拦截时首次即显示提示。
+- **同目录中间项锚点防倒跳**：`autoAdvance()` 在跳过非习题项、卡滞跳过与跳转下一节时保留 `st.startContentId = next.contentId`，修复同目录中间项启动推进两节后倒跳回前项的问题。
+- **失效上报隐私脱敏与知情同意弹窗**：`reportIssue()` 附带的自检结果统一脱敏 `bizId`/`catalogId`/`contentId`；点击「查看知情同意书并授权」改为弹出真实 `#b6-consent` 弹窗确认后再授权；测试 issue 不受且不污染 24 小时去重时间戳。
+- **突破 250 条 Resource Timing 缓冲上限**：引入 `PerformanceObserver` 监听 `resource` 并在 `syncObservedRoute()` 达 200 条时主动清理缓冲，防止长会话后 SPA 切章感知与提交网络监测静默失灵。
+
+### 策略调整与代码精简
+- **视频进度直接拉到末尾**：新版引擎自动刷课处理 `<video>` 时，元数据就绪后直接将 `currentTime` 拉至 `duration` 并派发 `seeking`/`seeked`/`timeupdate` 触发完成判定（`<audio>` 仍按原倍速播放到 `>50%`，受限媒体与手动观看不受影响）。
+- **精简死代码与重复实现**：清理双引擎中零调用常量与死函数（`-135` 行），统一多选/下拉作答入口与按钮查找逻辑。
+
+### 测试
+- 新增 `test/must-fix.test.js`（33 项）与 `test/playback.test.js` 视频拉满用例（+5 项），全部 7 套测试共 **324 项全绿**。
+
 ## v2.4.0 (2026-12-18)
 
 ### 新增

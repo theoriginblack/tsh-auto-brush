@@ -26,6 +26,7 @@ function makeEl(tag, cls, extra) {
     value: '',
     disabled: false,
     events: [],
+    _listeners: {},
     className: cls || '',
     style: { setProperty() {}, },
     get classList() {
@@ -78,8 +79,24 @@ function makeEl(tag, cls, extra) {
       }
     },
     get innerHTML() { return ''; },
-    dispatchEvent(e) { this.events.push(e); return true; },
-    addEventListener() {},
+    dispatchEvent(e) {
+      this.events.push(e);
+      const list = this._listeners && this._listeners[e && e.type];
+      if (list) list.slice().forEach(fn => fn.call(this, e));
+      return true;
+    },
+    addEventListener(t, fn) {
+      if (!this._listeners[t]) this._listeners[t] = [];
+      this._listeners[t].push(fn);
+    },
+    closest(s) {
+      let cur = this;
+      while (cur) {
+        if (matches(cur, s)) return cur;
+        cur = cur.parent;
+      }
+      return null;
+    },
     focus() {},
     click() { this.dispatchEvent({ type: 'click' }); },
     getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 20 }; },
@@ -374,7 +391,7 @@ function makeEnv(page, url, fetchImpl) {
 // 测试目标是**新版引擎**，因此必须注入到引擎 A 内部，而不是文件里第一处出现的位置
 // —— 在双引擎版中，若注入到旧站引擎会拿到错误的符号表（detectEnvironment 等不存在）。
 async function loadScript(win) {
-  const EXPORT_HOOK = 'globalThis.__TEST__ = { parseReaderRoute, decodeAnswer, buildAnswerMap, flattenForSubmit, detectType, getOptions, applyAnswer, hasUserAnswer, loadCurrentExercise, SEL, TYPE, ST, api, findSubmitButton, clickPagination, getExerciseItems, isReaderPage, checkScriptValidity, selfCheck, pageSignature, isSpeechType, cardNeedsSpeech, resolveOptionIndexes, getOptionValues, paginationCounter, isRateLimited, rateLimitRemainSec, enterRateLimit, RATE_LIMIT_COOLDOWN_MS, keepAliveTick, STUDY_ACTIVITY_EVENTS, normalizeDragPairs, applyDragAnswer, BARE_SCALAR_TYPES, EMPTY_AS_STRING, EMPTY_AS_OBJECT, simulateDragDrop, makeDataTransfer, detectEnvironment, waitForStableRender, classSummary, formatScore, fetchScore, formatDuration, formatRank, findNextTarget, startAutoRun, autoAdvance, getAutoRun, setAutoRun, currentCourseId, gotoContent, AUTO_RUN_KEY, fetchMyCourses, resolveCourseId, fillCourseSelect, isSubjective, AI_ESSAY_TYPES, gradedKindOf, retryUntilAnswer, htmlToText, normalizeFillAnswer, doOneRound, getIgnoreProgress, setIgnoreProgress, ensureEditableState, aiAnswerToValue, toSafeId, beginRun, cancelActiveRun, isRunCancelled, stopRun, loop, submitAnswers, submitAnswersDetailed, loadPlaybackConfig, getPlaybackConfig, setPlaybackConfig, normalizePlaybackConfig, mediaTargetRate, applyRateToMedia, AUTO_MEDIA_TYPES, PLAYBACK_CFG_KEY, shouldSkipTarget, handleMediaContent, getAutoRunStore, getPlayingMedia, isLimitedMedia };';
+  const EXPORT_HOOK = 'globalThis.__TEST__ = { parseReaderRoute, decodeAnswer, buildAnswerMap, flattenForSubmit, detectType, getOptions, applyAnswer, applyMultipleAnswer, applyDropdownAnswer, applyQuestionValue, hasUserAnswer, loadCurrentExercise, SEL, TYPE, api, findSubmitButton, clickPagination, getExerciseItems, isReaderPage, checkScriptValidity, selfCheck, pageSignature, isSpeechType, cardNeedsSpeech, resolveOptionIndexes, getOptionValues, paginationCounter, isRateLimited, rateLimitRemainSec, enterRateLimit, RATE_LIMIT_COOLDOWN_MS, keepAliveTick, STUDY_ACTIVITY_EVENTS, normalizeDragPairs, applyDragAnswer, BARE_SCALAR_TYPES, simulateDragDrop, makeDataTransfer, detectEnvironment, waitForStableRender, classSummary, formatScore, fetchScore, formatDuration, formatRank, findNextTarget, startAutoRun, autoAdvance, getAutoRun, setAutoRun, currentCourseId, gotoContent, AUTO_RUN_KEY, fetchMyCourses, resolveCourseId, fillCourseSelect, isSubjective, AI_ESSAY_TYPES, gradedKindOf, retryUntilAnswer, htmlToText, normalizeFillAnswer, doOneRound, getIgnoreProgress, setIgnoreProgress, ensureEditableState, aiAnswerToValue, toSafeId, beginRun, cancelActiveRun, isRunCancelled, stopRun, loop, submitAnswers, submitAnswersDetailed, loadPlaybackConfig, getPlaybackConfig, setPlaybackConfig, normalizePlaybackConfig, mediaTargetRate, applyRateToMedia, seekVideoToEnd, AUTO_MEDIA_TYPES, PLAYBACK_CFG_KEY, shouldSkipTarget, handleMediaContent, getAutoRunStore, getPlayingMedia, isLimitedMedia, mkUI, reportIssue, reportConfig, syncObservedRoute, initResourceObserver, restoreExistingAnswersToDOM };';
   let src = raw;
 
   const tailRe = /[ \t]*setTimeout\(mkUI,\s*1500\);/;

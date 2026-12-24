@@ -179,7 +179,7 @@ console.log('\n[5] 结构完整性');
   ok('含新版引擎标记', c.includes('引擎 A · 新版'));
   ok('含旧站引擎标记', c.includes('引擎 B · 旧站'));
   ok('含分发器', c.includes('双引擎分发器'));
-  eq('@version 为语义化版本', /@version\s+\d+\.\d+\.\d+/.test(c), true);
+  eq('@version 为语义化版本', /@version\s+\d+\.\d+\.\d+(?:-[\w.]+)?/.test(c), true);
   eq('__TSH_NEW_ENGINE__ 定义+调用', (c.match(/__TSH_NEW_ENGINE__/g) || []).length, 2);
   eq('__TSH_OLD_ENGINE__ 定义+调用', (c.match(/__TSH_OLD_ENGINE__/g) || []).length, 2);
   ok('@match 覆盖全站', /@match\s+\*:\/\/www\.tsinghuaelt\.com\/\*/.test(c));
@@ -204,7 +204,7 @@ console.log('\n[7] 新版引擎的选择器确实在（证明新引擎被完整�
 console.log('\n[8] 版本号一致性（拼接易引入：引擎内 SCRIPT_VERSION 停留在来源版本）');
 {
   const c = src;
-  const metaVer = (c.match(/@version\s+([\d.]+)/) || [])[1];
+  const metaVer = (c.match(/@version\s+([\d.]+(?:-[\w.]+)?)/) || [])[1];
   ok('@version 存在', !!metaVer, metaVer);
 
   // 两个引擎各自的 SCRIPT_VERSION 都必须等于 @version
@@ -215,7 +215,7 @@ console.log('\n[8] 版本号一致性（拼接易引入：引擎内 SCRIPT_VERSI
   });
 
   // 分发器日志不得硬编码版本
-  const logs = [...c.matchAll(/启动新版引擎 v([\d.]+)|启动旧站引擎 v([\d.]+)/g)].map(m => m[1] || m[2]);
+  const logs = [...c.matchAll(/启动新版引擎 v([\d.]+(?:-[\w.]+)?)|启动旧站引擎 v([\d.]+(?:-[\w.]+)?)/g)].map(m => m[1] || m[2]);
   logs.forEach((v, i) => eq('分发器日志版本 ' + (i + 1), v, metaVer));
 
   // 面板副标题不得硬编码「新站适配」（旧站引擎里会误导）

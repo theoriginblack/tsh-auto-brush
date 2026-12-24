@@ -6,7 +6,11 @@
 // @author       WASD258-jpg
 // @match        *://www.tsinghuaelt.com/*
 // @run-at       document-idle
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      *
 // @license      GPL-3.0-only
 // @icon         https://www.tsinghuaelt.com/favicon.ico
 // @homepageURL  https://github.com/WASD258-jpg/tsh-auto-brush
@@ -27,6 +31,68 @@ const $ = (s, p) => Array.from((p || document).querySelectorAll(s));
 const $1 = (s, p) => (p || document).querySelector(s);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const rnd = (a, b) => a + Math.floor(Math.random() * (b - a));
+const PAGE_WIN = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
+
+// 隔离存储（优先 GM_getValue/GM_setValue，避免密钥暴露在页面 localStorage，并与新版引擎共享配置）
+function secretGet(key) {
+    try {
+        if (typeof GM_getValue === 'function') {
+            const v = GM_getValue(key, null);
+            if (v !== null && v !== undefined && v !== '') return String(v);
+            try {
+                const legacy = localStorage.getItem(key);
+                if (legacy) {
+                    if (typeof GM_setValue === 'function') GM_setValue(key, legacy);
+                    localStorage.removeItem(key);
+                    return legacy;
+                }
+            } catch (e) {}
+            return null;
+        }
+        return localStorage.getItem(key);
+    } catch (e) { return null; }
+}
+function secretSet(key, val) {
+    try {
+        const s = String(val);
+        if (typeof GM_setValue === 'function') {
+            GM_setValue(key, s);
+            try { localStorage.removeItem(key); } catch (e) {}
+            return;
+        }
+        localStorage.setItem(key, s);
+    } catch (e) {}
+}
+
+// 跨域 POST（优先 GM_xmlhttpRequest 绕过 CORS，测试/无权限环境回退 fetch）
+async function httpPost(url, headers, body, timeoutMs) {
+    if (typeof GM_xmlhttpRequest === 'function') {
+        return new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'POST',
+                url: url,
+                headers: headers,
+                data: body,
+                timeout: timeoutMs || 30000,
+                onload: r => resolve({
+                    ok: r.status >= 200 && r.status < 300,
+                    status: r.status,
+                    text: async () => String(r.responseText || ''),
+                    json: async () => JSON.parse(r.responseText || '{}')
+                }),
+                onerror: () => reject(new Error('网络错误')),
+                ontimeout: () => { const err = new Error('请求超时'); err.name = 'AbortError'; reject(err); }
+            });
+        });
+    }
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs || 30000);
+    try {
+        return await fetch(url, { method: 'POST', headers: headers, body: body, signal: ctrl.signal });
+    } finally {
+        clearTimeout(t);
+    }
+}
 
 const WORDS = ['good', 'well', 'nice', 'great', 'fine', 'best', 'better', 'happy', 'easy', 'hard', 'true', 'right', 'morning', 'evening', 'work', 'study', 'play', 'talk', 'listen', 'speak', 'English'];
 const rw = () => WORDS[rnd(0, WORDS.length)];
@@ -78,12 +144,12 @@ const REPORT_KEY = 'tsh_auto_brush_report';
 let reportConfig = { consent: null, consentVersion: '', enabled: false, owner: '', repo: '', token: '', lastReport: 0 };
 function loadReportConfig() {
     try {
-        const s = localStorage.getItem(REPORT_KEY);
+        const s = secretGet(REPORT_KEY);
         if (s) reportConfig = Object.assign(reportConfig, JSON.parse(s));
     } catch (e) {}
 }
 function saveReportConfig() {
-    try { localStorage.setItem(REPORT_KEY, JSON.stringify(reportConfig)); } catch (e) {}
+    try { secretSet(REPORT_KEY, JSON.stringify(reportConfig)); } catch (e) {}
 }
 // 知情同意书：首次启用弹出（默认不授权上报；同意后才显示并可用上报设置，仍默认关闭）
 function showConsentModal(force) {
@@ -101,7 +167,7 @@ function showConsentModal(force) {
         '<ol style="padding-left:18px;margin:0 0 8px">' +
         '<li>失效自动上报：网站改版导致脚本失效时，可自动向 GitHub 提交 issue。内容仅含脚本版本、打码页面路径、检测结果、时间，24 小时内同版本仅上报一次。</li>' +
         '<li>AI 答题（可选）：启用后，题目文本发送至您自行配置的 AI 服务商。</li>' +
-        '<li>凭据存储：AI Key 与 GitHub Token 明文保存在本地浏览器 localStorage，建议使用最小权限令牌。</li>' +
+        '<li>凭据存储：AI Key 与 GitHub Token 优先保存在油猴隔离存储（GM_setValue），建议使用最小权限令牌。</li>' +
         '</ol>' +
         '<p style="margin:0">默认<strong>不启用</strong>失效自动上报；授权后仍可在设置面板随时开关或撤销。</p>' +
         '</div>' +
@@ -180,11 +246,11 @@ function checkScriptValidity() {
     return probes.some(s => $1(s)) === true;
 }
 // 上报 GitHub issue（24h 去重）
-async function reportIssue(reason) {
+async function reportIssue(reason, isTest) {
     if (!reportConfig.enabled || !reportConfig.owner || !reportConfig.repo || !reportConfig.token || reportConfig.consent !== true || reportConfig.consentVersion !== '1.0') return false;
     const now = Date.now();
-    if (now - reportConfig.lastReport < 86400000) return false; // 24h 去重
-    const title = '[自动报告] 清华社刷课脚本可能失效 v' + SCRIPT_VERSION;
+    if (!isTest && now - reportConfig.lastReport < 86400000) return false; // 24h 去重
+    const title = (isTest ? '[测试报告] ' : '[自动报告] ') + '清华社刷课脚本可能失效 v' + SCRIPT_VERSION;
     // 打码页面：剥离 query/hash，数字型课程/用户 ID 替换为占位符（公开 issue 可见，防泄漏）
     const pathMasked = location.pathname
         .replace(/course-study-student\/\d+\/(\d+)/, 'course-study-student/{bookId}/{courseId}')
@@ -199,20 +265,23 @@ async function reportIssue(reason) {
         '**原因**：' + (reason || '脚本失效检测触发')
     ].join('\n');
     try {
-        const resp = await fetch('https://api.github.com/repos/' + reportConfig.owner + '/' + reportConfig.repo + '/issues', {
-            method: 'POST',
-            headers: {
+        const resp = await httpPost(
+            'https://api.github.com/repos/' + encodeURIComponent(reportConfig.owner) + '/' + encodeURIComponent(reportConfig.repo) + '/issues',
+            {
                 'Authorization': 'Bearer ' + reportConfig.token,
                 'Content-Type': 'application/json',
                 'Accept': 'application/vnd.github+json',
                 'X-GitHub-Api-Version': '2022-11-28'
             },
-            body: JSON.stringify({ title: title, body: body })
-        });
+            JSON.stringify({ title: title, body: body }),
+            30000
+        );
         if (resp.ok) {
-            reportConfig.lastReport = now;
-            saveReportConfig();
-            status('已自动上报 issue（24h 内不再重复）');
+            if (!isTest) {
+                reportConfig.lastReport = now;
+                saveReportConfig();
+            }
+            status(isTest ? '测试 issue 已发送' : '已自动上报 issue（24h 内不再重复）');
             return true;
         }
         status('上报失败（HTTP ' + resp.status + '，检查 token 权限）');
@@ -228,12 +297,12 @@ const AMAP = { A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9 };
 let aiConfig = { enabled: false, baseUrl: '', apiKey: '', model: '' };
 function loadAiConfig() {
     try {
-        const s = localStorage.getItem(AI_STORAGE_KEY);
+        const s = secretGet(AI_STORAGE_KEY);
         if (s) aiConfig = Object.assign(aiConfig, JSON.parse(s));
     } catch (e) {}
 }
 function saveAiConfig() {
-    try { localStorage.setItem(AI_STORAGE_KEY, JSON.stringify(aiConfig)); } catch (e) {}
+    try { secretSet(AI_STORAGE_KEY, JSON.stringify(aiConfig)); } catch (e) {}
 }
 function aiEnabled() {
     return !!(aiConfig.enabled && aiConfig.baseUrl && aiConfig.apiKey && aiConfig.model);
@@ -242,20 +311,18 @@ function aiEnabled() {
 async function aiAsk(prompt) {
     if (!aiEnabled()) return null;
     const url = aiConfig.baseUrl.replace(/\/+$/, '') + '/chat/completions';
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
     try {
-        const resp = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + aiConfig.apiKey },
-            body: JSON.stringify({
+        const resp = await httpPost(
+            url,
+            { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + aiConfig.apiKey },
+            JSON.stringify({
                 model: aiConfig.model,
                 messages: [{ role: 'user', content: prompt }],
                 temperature: 0.1,
                 max_tokens: 1024
             }),
-            signal: ctrl.signal
-        });
+            15000
+        );
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const data = await resp.json();
         const content = data && data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : '';
@@ -264,24 +331,23 @@ async function aiAsk(prompt) {
         // 网络超时 / 连接失败 / 限流等：提示并回退试错法（不中断答题）
         status('AI 请求失败（' + (e.name === 'AbortError' ? '超时' : '网络/连接') + '），已回退试错法');
         return null;
-    } finally {
-        clearTimeout(timer);
     }
 }
 
 // ================= 成绩查询与学习时长（综合成绩） =================
-// 请求签名（与站点拦截器同算法；依赖页面暴露的 window.CryptoJS）
+// 请求签名（与站点拦截器同算法；依赖宿主页面暴露的 CryptoJS）
 function makeSigned(url) {
     try {
         const cu = JSON.parse(localStorage.getItem('tsinghuayingyu-front.currUser') || '{}');
-        if (!cu.id || typeof window.CryptoJS === 'undefined') return null;
+        const cryptoLib = PAGE_WIN.CryptoJS || window.CryptoJS || (typeof CryptoJS !== 'undefined' ? CryptoJS : null);
+        if (!cu.id || !cryptoLib || !cryptoLib.MD5) return null;
         const f = (crypto.randomUUID ? crypto.randomUUID() : 'x'.repeat(36));
         const rid = Math.floor(100000 + Math.random() * 900000) + '';
         const m = url + (url.indexOf('?') > -1 ? '&' : '?')
             + 'clientTime=' + f + '&diResU=' + cu.id + '&diLoohcs=' + cu.schoolId
             + '&version=3.0.149&request_id=' + rid;
         const x = m.split('?')[1].split('&').map(k => k.split('=')[0]).sort().join('');
-        return { url: m, sign: CryptoJS.MD5((cu.serverTime || '') + f + x + cu.id).toString() };
+        return { url: m, sign: cryptoLib.MD5((cu.serverTime || '') + f + x + cu.id).toString() };
     } catch (e) { return null; }
 }
 function getCourseId() {
@@ -336,20 +402,25 @@ function formatScore(data) {
 let studyReport = null;   // 捕获的 {method, url, sign}（每次页面上报自动刷新）
 let studyTimer = null;
 let studyCount = 0;
+let studyHooked = false;
 function hookStudyReport() {
+    if (studyHooked) return;
     try {
-        const origOpen = XMLHttpRequest.prototype.open;
-        const origSet = XMLHttpRequest.prototype.setRequestHeader;
-        const origSend = XMLHttpRequest.prototype.send;
-        XMLHttpRequest.prototype.open = function (m, u) { this.__m = m; this.__u = u; this.__h = {}; return origOpen.apply(this, arguments); };
-        XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+        const XHR = PAGE_WIN.XMLHttpRequest || XMLHttpRequest;
+        if (!XHR || !XHR.prototype) return;
+        studyHooked = true;
+        const origOpen = XHR.prototype.open;
+        const origSet = XHR.prototype.setRequestHeader;
+        const origSend = XHR.prototype.send;
+        XHR.prototype.open = function (m, u) { this.__m = m; this.__u = u; this.__h = {}; return origOpen.apply(this, arguments); };
+        XHR.prototype.setRequestHeader = function (k, v) {
             if (!this.__h) this.__h = {};
             if (k.toLowerCase() === 'sign') this.__h.sign = v;
             return origSet.apply(this, arguments);
         };
-        XMLHttpRequest.prototype.send = function (b) {
+        XHR.prototype.send = function (b) {
             // 每次捕获刷新（不一次性锁死），确保拿到最新 URL+sign，且校验 sign 存在
-            if (this.__u && this.__u.indexOf('studyTimeCountNew') > -1 && this.__h.sign) {
+            if (this.__u && this.__u.indexOf('studyTimeCountNew') > -1 && this.__h && this.__h.sign) {
                 studyReport = { method: this.__m || 'GET', url: this.__u, sign: this.__h.sign };
             }
             return origSend.apply(this, arguments);
@@ -571,11 +642,6 @@ function getQuizGroups() {
         groups = boxes;
     }
     return groups;
-}
-
-function optionLetter(orderText) {
-    const m = (orderText || '').match(/[A-Ha-h]/);
-    return m ? m[0].toUpperCase() : null;
 }
 
 // 点击某组的第 idx 个选项（单选点击 p，实测有效）
@@ -952,7 +1018,7 @@ async function solveVideo() {
     if (v && v.duration && v.duration > 5) { try { v.currentTime = v.duration - 1; } catch (e) {} }
     // Aliplayer 直接跳结尾
     try {
-        const player = window['player'] || null;
+        const player = PAGE_WIN['player'] || window['player'] || null;
         if (player && player.seek) player.seek(player.getDuration ? player.getDuration() - 1 : 999999);
     } catch (e) {}
     await sleep(rnd(3000, 5000));
@@ -1202,7 +1268,11 @@ function status(m) {
 }
 function setBusy(b) {
     const btns = $('#b6-root button');
-    btns.forEach(btn => { btn.disabled = b; btn.style.opacity = b ? '0.6' : '1'; });
+    btns.forEach(btn => {
+        if (btn.id === 'b6-start') return; // 保持停止按钮始终可点击
+        btn.disabled = b;
+        btn.style.opacity = b ? '0.6' : '1';
+    });
 }
 
 function mkUI() {
@@ -1260,7 +1330,6 @@ function mkUI() {
         '  <div id="b6-set-btn" title="设置">设置</div>' +
         '  <div id="b6-x">&times;</div>' +
         '</div>' +
-        '<div id="b6-reopen" title="展开面板">R</div>' +
         '<div id="b6-bd">' +
         '  <div id="b6-status">就绪</div>' +
         '  <div class="b6-group">' +
@@ -1276,6 +1345,12 @@ function mkUI() {
         '  </div>' +
         '</div>';
     root.appendChild(panel);
+
+    const reopenBtn = document.createElement('div');
+    reopenBtn.id = 'b6-reopen';
+    reopenBtn.setAttribute('title', '展开面板');
+    reopenBtn.textContent = 'R';
+    root.appendChild(reopenBtn);
 
     // 独立设置面板（从主面板"设置"按钮打开）
     const sp = document.createElement('div');
@@ -1320,19 +1395,23 @@ function mkUI() {
     const scoreBtn = $1('#b6-score'), farmBtn = $1('#b6-farm'), scoreOut = $1('#b6-score-out');
 
     // 拖动
-    let dragging = false, dx = 0, dy = 0, px = 0, py = 0;
-    hd.addEventListener('pointerdown', e => {
-        dragging = true; dx = e.clientX; dy = e.clientY;
-        px = panel.offsetLeft; py = panel.offsetTop;
-        e.preventDefault();
-    });
-    document.addEventListener('pointermove', e => {
-        if (!dragging) return;
-        panel.style.left = (px + e.clientX - dx) + 'px';
-        panel.style.top = (py + e.clientY - dy) + 'px';
-        panel.style.right = 'auto';
-    });
-    document.addEventListener('pointerup', () => { dragging = false; });
+    const mkDrag = (handle, target) => {
+        let dragging = false, dx = 0, dy = 0, px = 0, py = 0;
+        handle.addEventListener('pointerdown', e => {
+            dragging = true; dx = e.clientX; dy = e.clientY;
+            px = target.offsetLeft; py = target.offsetTop;
+            e.preventDefault();
+        });
+        document.addEventListener('pointermove', e => {
+            if (!dragging) return;
+            target.style.left = (px + e.clientX - dx) + 'px';
+            target.style.top = (py + e.clientY - dy) + 'px';
+            target.style.right = 'auto';
+        });
+        document.addEventListener('pointerup', () => { dragging = false; });
+    };
+    mkDrag(hd, panel);
+    mkDrag($1('#b6-s-hd'), sPanel);
 
     startBtn.addEventListener('click', () => {
         if (running) {
@@ -1365,22 +1444,6 @@ function mkUI() {
         sPanel.style.display = sPanel.style.display === 'none' ? 'block' : 'none';
     });
     sX.addEventListener('click', () => { sPanel.style.display = 'none'; });
-    {
-        let dragging = false, dx = 0, dy = 0, px = 0, py = 0;
-        const sHd = $1('#b6-s-hd');
-        sHd.addEventListener('pointerdown', e => {
-            dragging = true; dx = e.clientX; dy = e.clientY;
-            px = sPanel.offsetLeft; py = sPanel.offsetTop;
-            e.preventDefault();
-        });
-        document.addEventListener('pointermove', e => {
-            if (!dragging) return;
-            sPanel.style.left = (px + e.clientX - dx) + 'px';
-            sPanel.style.top = (py + e.clientY - dy) + 'px';
-            sPanel.style.right = 'auto';
-        });
-        document.addEventListener('pointerup', () => { dragging = false; });
-    }
     // 上报授权入口：重新弹出知情同意书
     $1('#b6-rp-consent').addEventListener('click', () => showConsentModal(true));
     // 使用引导入口
@@ -1451,7 +1514,7 @@ function mkUI() {
         reportConfig.token = $1('#b6-rp-token').value.trim();
         saveReportConfig();
         status('发送测试 issue...');
-        const ok = await reportIssue('手动测试上报');
+        const ok = await reportIssue('手动测试上报', true);
         status(ok ? '测试 issue 已发送' : '测试失败（检查 owner/repo/token 权限）');
     });
 

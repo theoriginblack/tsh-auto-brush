@@ -500,7 +500,7 @@ function makeFetch(recorder) {
       lbl.appendChild(inp);
       cardM.appendChild(lbl);
     });
-    TH.applyAnswer(cardM, 'choice_multiple', ['0', '2']);
+    await TH.applyMultipleAnswer(cardM, ['0', '2']);
     ok('多选保留已选正确项(0)、取消旧错项(1)、勾选新项(2)', toggled.join(',') === '1,2', toggled);
     // 10f 中 submitF 应为 2（1 次试错 + 1 次回填，无重复提交），10g 中 submitG 也应为 2
     ok('retryUntilAnswer 成功后无重复提交（10g submitG === 2）', submitG === 2, submitG);

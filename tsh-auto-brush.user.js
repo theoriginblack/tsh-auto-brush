@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         TSH自动刷课
-// @version      2.4.0
+// @version      2.4.0-fix
 // @namespace    wasd258-jpg.tsh-autobrush
 // @description  清华社英语在线自动刷课（双引擎版）。自动识别站点版本：新版 /course_center/ 与旧站 /legacy/ 均支持，装一次即可。功能：自动答题+章节推进+查成绩+学习时长保活+媒体后台播放/多开/倍速。新版支持单选/多选/判断/填空/下拉/拖拽；语音题需真人录音。含结构自检。
 // @author       WASD258-jpg
@@ -9,6 +9,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      *
 // @license      GPL-3.0-only
 // @icon         https://www.tsinghuaelt.com/favicon.ico
@@ -19,7 +20,7 @@
 // ==/UserScript==
 
 /*
- * v2.4.0 —— 双引擎版（构建产物）
+ * v2.4.0-fix —— 双引擎版（构建产物）
  *
  * ⚠ 本文件由 test/build-dual.js 从 engines/ 目录组装生成，请勿直接编辑。
  *   修改逻辑请改：
@@ -47,7 +48,7 @@ function __TSH_NEW_ENGINE__() {
 
     'use strict';
 
-    const SCRIPT_VERSION = '2.4.0'; // 与 @version 保持一致
+    const SCRIPT_VERSION = '2.4.0-fix'; // 与 @version 保持一致
 
     // ============================================================================
     // 1. 新站契约常量（逆向自线上产物，构建版本 20260930165203）
@@ -61,9 +62,6 @@ function __TSH_NEW_ENGINE__() {
 
     // contentType：1=教材(Textbook) 2=学生课程(StudentCourse)
     const CT = { TEXTBOOK: 1, STUDENT_COURSE: 2 };
-
-    // 阅读器路由类型（router param :type）
-    const RT = { TEXTBOOK: 'Textbook', STUDENT_COURSE: 'StudentCourse', PUBLIC_COURSE: 'PublicCourse' };
 
     // 题型枚举（站点变量 Q 的字符串值）
     const TYPE = {
@@ -100,10 +98,6 @@ function __TSH_NEW_ENGINE__() {
     // 语音评测类题型（驰声 chivox 实时评测，必须真人录音）
     const SPEECH_TYPE_LIST = [TYPE.ORAL_SPEAK, TYPE.ORAL_FOLLOW, TYPE.ORAL_ROLEPLAY, TYPE.ORAL_WORDS];
 
-    // 站点 createDoRecord 的空初值形态（用于判断"是否已作答"）
-    const EMPTY_AS_STRING = new Set([TYPE.SINGLE, TYPE.JUDGE, TYPE.ORAL_SPEAK]);
-    const EMPTY_AS_OBJECT = new Set([TYPE.WRITING, TYPE.TRANSLATE, TYPE.QA, TYPE.ORAL_ROLEPLAY]);
-
     // 课程学习模式（站点变量 Hq）。它决定**成绩如何取值**，因而决定作答策略：
     //   自由模式   learnMode=1 → 学习成绩记录**末次**答题结果（反复提交会覆盖）
     //   闯关模式   learnMode=2 → 学习成绩记录**最高**答题结果（反复提交取最好）
@@ -111,20 +105,6 @@ function __TSH_NEW_ENGINE__() {
     //   自由：「学生答对即时显示答案与解析，答错 N 次后显示答案与解析，学习成绩记录末次答题结果。」
     //   闯关：「学生任务过关后显示答案与解析，学习成绩记录最高答题结果。」
     const LEARN_MODE = { FREE: 1, BREAKTHROUGH: 2 };
-
-    // 题目状态枚举（站点变量 Z）
-    const ST = {
-        PREVIEW_BASIC: 1, PREVIEW_COMPOSING: 2, PREVIEW_COMPOSED: 3, PREVIEW_SIMPLE: 16,
-        EXAM_DOING: 4, EXAM_FINISH: 5, EXAM_DONE_MARK: 6, EXAM_DONE_MARKED: 7,
-        EXAM_DONE_MARKED_NO_ANSWER: 8, EXAM_ANALYSIS: 9,
-        COURSE_DOING: 10, COURSE_FINISH: 11, COURSE_DONE_MARKED: 12,
-        COURSE_DONE_MARKED_NO_ANSWER: 13, COURSE_ANALYSIS: 14, COURSE_ANALYSIS_NOT: 15
-    };
-
-    // 站点自身节流常量（逆自称常量 Me/Ne/Pe）
-    const AI_ASSESS_INTERVAL_MS = 3000;
-    const AI_ASSESS_MAX_TRIES = 30;
-    const CONTENT_REPORT_INTERVAL_MS = 1000;
 
     // ============================================================================
     // 2. 工具函数
@@ -288,11 +268,6 @@ function __TSH_NEW_ENGINE__() {
     }
 
     // 派发完整鼠标序列（antd 组件监听 pointer/mouse 组合，顺序须与真实浏览器一致）
-    function click(el) {
-        if (!el) return false;
-        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-        return true;
-    }
     function clickSeq(el) {
         if (!el) return false;
         const r = el.getBoundingClientRect();
@@ -479,29 +454,6 @@ function __TSH_NEW_ENGINE__() {
     const apiMarkContentDone = (courseId, catalogId, contentId, runId) =>
         api('/user/study/course/content/record', { method: 'POST', data: { courseId, catalogId, contentId }, runId });
 
-    const apiSaveStudyTime = (bizId, contentType, catalogId) =>
-        api('/user/study/time/record', { method: 'POST', data: { bizId, contentType, catalogId } });
-
-    const apiGetReadRecord = (bizId, contentType) =>
-        api('/user/study/read/record', { params: { biz_id: bizId, content_type: contentType } });
-
-    const apiSaveReadRecord = (bizId, contentType, catalogId, contentId) =>
-        api('/user/study/read/record', { method: 'POST', data: { bizId, contentType, catalogId, contentId } });
-
-    const apiLoadProgress = (courseId, catalogId) =>
-        api('/user/study/course/' + courseId, { params: { catalog_id: catalogId } });
-
-    const apiGetAssessStatus = (courseId, catalogId) =>
-        api('/user/study/course/' + courseId + '/ai/assess/status', { params: { catalog_id: catalogId } });
-
-    const apiGetCatalogWithProgress = (courseId, userId, type) =>
-        api('/course/' + courseId + '/catalog/list/with/progress', { params: { user_id: userId, type: type } });
-
-    const apiGetCatalog = (courseId, type, status) =>
-        api('/course/' + courseId + '/catalog/list', { params: { type: type, status: status } });
-
-    const apiGetUserInfo = () => api('/user/info');
-
     // 课程详情：携带**判分规则**（learnMode / freeShowAnswer / passShowAnswer /
     // errorNumShow / caculateToGrade / learnTimeLimit）。
     // 阅读器页面自身也调这个接口；实测其返回里这些字段齐全。
@@ -511,19 +463,43 @@ function __TSH_NEW_ENGINE__() {
     // 4. 路由与页面识别
     // ============================================================================
 
-    // 站点 SPA 点侧边栏/翻页时不改 URL，通过 Resource Timing 捕获页面自己发出的最新取题请求
+    // 站点 SPA 点侧边栏/翻页时不改 URL，通过 PerformanceObserver + Resource Timing 捕获页面自己发出的最新取题请求
     let _observedContentId = null;
     let _perfScannedIdx = 0;
+    let _submitPerfTotal = 0;
+    let _lastSubmitPerfEntry = null;
+    let _resourceObserverStarted = false;
+    const _seenPerfEntries = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
     const _ownApiUrls = new Map();
 
+    function _pruneOwnUrls(now) {
+        if (_ownApiUrls.size <= 50) return;
+        for (const [k, list] of _ownApiUrls.entries()) {
+            const kept = list.filter(ts => now - ts < 60000);
+            if (kept.length) _ownApiUrls.set(k, kept);
+            else _ownApiUrls.delete(k);
+        }
+    }
     function _trackOwnUrl(fullUrl) {
         if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') return;
-        _ownApiUrls.set(fullUrl, (_ownApiUrls.get(fullUrl) || 0) + 1);
+        const now = Date.now();
+        _pruneOwnUrls(now);
+        const list = _ownApiUrls.get(fullUrl) || [];
+        list.push(now);
+        _ownApiUrls.set(fullUrl, list);
+    }
+    function _consumeOwnUrl(fullUrl) {
+        const list = _ownApiUrls.get(fullUrl);
+        if (!list || !list.length) return false;
+        list.shift();
+        if (!list.length) _ownApiUrls.delete(fullUrl);
+        return true;
     }
     function _untrackOwnUrl(fullUrl) {
-        const n = (_ownApiUrls.get(fullUrl) || 0) - 1;
-        if (n <= 0) _ownApiUrls.delete(fullUrl);
-        else _ownApiUrls.set(fullUrl, n);
+        const list = _ownApiUrls.get(fullUrl);
+        if (!list || !list.length) return;
+        list.pop();
+        if (!list.length) _ownApiUrls.delete(fullUrl);
     }
     function routeKeyOf(r) {
         if (!r || !r.bizId || !r.contentId) return '';
@@ -557,31 +533,84 @@ function __TSH_NEW_ENGINE__() {
         return false;
     }
 
+    function _ingestResourceEntry(entry) {
+        if (!entry || typeof entry !== 'object') return;
+        if (_seenPerfEntries) {
+            if (_seenPerfEntries.has(entry)) return;
+            _seenPerfEntries.add(entry);
+        }
+        const name = entry.name ? String(entry.name) : '';
+        if (!name) return;
+        if (/\/question\/submit\/answer/.test(name)) {
+            _submitPerfTotal++;
+            _lastSubmitPerfEntry = {
+                name: name,
+                responseStatus: typeof entry.responseStatus === 'number' ? entry.responseStatus : undefined
+            };
+        }
+        if (!name.startsWith(API_BASE)) return;
+        if (_consumeOwnUrl(name)) return;
+        const mc = name.match(/\/question\/echo\/content\/(\d+)\/answer/);
+        if (mc) {
+            const nextId = toSafeId(mc[1]);
+            if (nextId !== null && String(nextId) !== String(_observedContentId)) {
+                const prevId = _observedContentId !== null ? _observedContentId : (currentRespRoute && currentRespRoute.contentId);
+                _observedContentId = nextId;
+                if (prevId !== null && prevId !== undefined && String(prevId) !== String(nextId)) {
+                    clearExerciseCache('检测到 SPA 切换章节，已废弃旧题目缓存', { from: prevId, to: nextId });
+                }
+            }
+        }
+    }
+
     function syncObservedRoute() {
         try {
             if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') return;
             const entries = performance.getEntriesByType('resource') || [];
             if (entries.length < _perfScannedIdx) _perfScannedIdx = 0;
             for (let i = _perfScannedIdx; i < entries.length; i++) {
-                const name = entries[i] && entries[i].name ? String(entries[i].name) : '';
-                if (!name || !name.startsWith(API_BASE)) continue;
-                if (_ownApiUrls.get(name)) {
-                    _untrackOwnUrl(name);
-                    continue;
-                }
-                const mc = name.match(/\/question\/echo\/content\/(\d+)\/answer/);
-                if (mc) {
-                    const nextId = toSafeId(mc[1]);
-                    if (nextId !== null && String(nextId) !== String(_observedContentId)) {
-                        const prevId = _observedContentId !== null ? _observedContentId : (currentRespRoute && currentRespRoute.contentId);
-                        _observedContentId = nextId;
-                        if (prevId !== null && prevId !== undefined && String(prevId) !== String(nextId)) {
-                            clearExerciseCache('检测到 SPA 切换章节，已废弃旧题目缓存', { from: prevId, to: nextId });
-                        }
-                    }
-                }
+                _ingestResourceEntry(entries[i]);
             }
             _perfScannedIdx = entries.length;
+            // 避免命中浏览器默认 250 条 Resource Timing 缓冲上限导致长会话静默失明
+            if (entries.length >= 200 && typeof performance.clearResourceTimings === 'function') {
+                performance.clearResourceTimings();
+                _perfScannedIdx = 0;
+            }
+        } catch (e) {}
+    }
+
+    function initResourceObserver() {
+        if (_resourceObserverStarted) return;
+        _resourceObserverStarted = true;
+        try {
+            if (typeof performance !== 'undefined' && typeof performance.setResourceTimingBufferSize === 'function') {
+                performance.setResourceTimingBufferSize(1000);
+            }
+        } catch (e) {}
+        try {
+            if (typeof performance !== 'undefined' && typeof performance.addEventListener === 'function') {
+                performance.addEventListener('resourcetimingbufferfull', function () {
+                    syncObservedRoute();
+                    try {
+                        if (typeof performance.clearResourceTimings === 'function') {
+                            performance.clearResourceTimings();
+                            _perfScannedIdx = 0;
+                        }
+                    } catch (e) {}
+                });
+            }
+        } catch (e) {}
+        try {
+            if (typeof PerformanceObserver === 'function') {
+                const obs = new PerformanceObserver(function (list) {
+                    try {
+                        (list.getEntries() || []).forEach(_ingestResourceEntry);
+                    } catch (e) {}
+                });
+                try { obs.observe({ type: 'resource', buffered: true }); }
+                catch (e) { obs.observe({ entryTypes: ['resource'] }); }
+            }
         } catch (e) {}
     }
 
@@ -1416,9 +1445,7 @@ function __TSH_NEW_ENGINE__() {
             const value = aiAnswerToValue(reply, q);
             if (value === null) { failed.push(q.type + '#' + q.id + '（答案解析失败）'); continue; }
 
-            const ok = (q.type === TYPE.DROP_PARA || q.type === TYPE.DROP_IMG)
-                ? await applyDropdownAnswer(card, value, runId)
-                : (q.type === TYPE.MULTIPLE ? await applyMultipleAnswer(card, value, runId) : applyAnswer(card, q.type, value));
+            const ok = await applyQuestionValue(card, q.type, value, runId);
             throwIfCancelled(runId);
             if (ok) { markAnswered(q, value, card); filled++; } else failed.push(q.type + '#' + q.id + '（写入失败）');
             await sleep(rnd(400, 900), runId);   // 控制节奏，避免触发站点限流
@@ -1516,17 +1543,6 @@ function __TSH_NEW_ENGINE__() {
             // 内容文本长度作为兜底信号（整章滚动时文本会变）
             ($1(SEL.readerRoot) ? ($1(SEL.readerRoot).textContent || '').length : 0)
         ].join('|');
-    }
-
-    // 通过路由跳转到指定 catalog（DOM 翻页失败时的兜底）
-    function gotoCatalog(catalogId, contentId) {
-        const r = parseReaderRoute();
-        if (!r) return false;
-        const q = new URLSearchParams();
-        q.set('catalogId', String(catalogId));
-        if (contentId) q.set('contentId', String(contentId));
-        location.href = '/course_center/reader/' + r.type + '/' + r.bizId + '?' + q.toString();
-        return true;
     }
 
     // ============================================================================
@@ -1698,14 +1714,96 @@ function __TSH_NEW_ENGINE__() {
         return true;
     }
 
+    // 统一按题型把答案值写入 DOM（兼容同步与异步题型）
+    async function applyQuestionValue(card, type, value, runId) {
+        throwIfCancelled(runId);
+        if (type === TYPE.DROP_PARA || type === TYPE.DROP_IMG) {
+            return await applyDropdownAnswer(card, value, runId);
+        }
+        if (type === TYPE.MULTIPLE) {
+            return await applyMultipleAnswer(card, value, runId);
+        }
+        return applyAnswer(card, type, value);
+    }
+
+    // 从填空题的 doRecord（可能是 [{idx, answer}] JSON 串或字符串数组）提取逐空文本
+    function extractFillRecordValues(raw, card) {
+        let v = raw;
+        if (typeof v === 'string') {
+            const s = v.trim();
+            if (!s) return null;
+            try { v = JSON.parse(s); } catch (e) { return s; }
+        }
+        if (Array.isArray(v)) {
+            if (!v.length) return null;
+            if (v.some(x => x && typeof x === 'object' && ('answer' in x || 'idx' in x))) {
+                const byIdx = new Map();
+                v.forEach((x, i) => {
+                    if (!x || typeof x !== 'object') return;
+                    const ans = x.answer !== undefined && x.answer !== null ? String(x.answer) : '';
+                    if (x.idx !== undefined && x.idx !== null) byIdx.set(String(x.idx), ans);
+                    byIdx.set('#' + i, ans);
+                });
+                let blanks = card ? $('.zty-exercise-item-fill-blank-do', card) : [];
+                if (!blanks.length && card) blanks = $('input[type="text"], input:not([type])', card);
+                if (blanks.length) {
+                    const arr = blanks.map((b, i) => {
+                        const key = b.id || (b.dataset && b.dataset.idx) || '';
+                        if (key && byIdx.has(String(key))) return byIdx.get(String(key));
+                        return byIdx.has('#' + i) ? byIdx.get('#' + i) : '';
+                    });
+                    return arr.some(s => String(s).trim() !== '') ? arr : null;
+                }
+                const arr = v.map(x => (x && typeof x === 'object' ? String(x.answer == null ? '' : x.answer) : String(x == null ? '' : x)));
+                return arr.some(s => String(s).trim() !== '') ? arr : null;
+            }
+            return v;
+        }
+        return v;
+    }
+
+    // 点击 Retry 后 DOM 会被站点清空；将已有作答（已答对题、AI 主观题或既有记录）还原回 DOM，避免被占位覆盖或留空撞门禁
+    async function restoreExistingAnswersToDOM(qs, skipIds, preservedMap, runId) {
+        throwIfCancelled(runId);
+        const pairs = getQuestionCardPairs(qs);
+        const restoredIds = new Set();
+        for (let i = 0; i < pairs.length; i++) {
+            throwIfCancelled(runId);
+            const { q, card } = pairs[i];
+            if (!q || !card) continue;
+            const qid = String(q.id);
+            if (skipIds && skipIds.has(qid)) continue;
+            const raw = (preservedMap && preservedMap.has(qid))
+                ? preservedMap.get(qid)
+                : ((q.doRecord !== undefined && q.doRecord !== null && q.doRecord !== '')
+                    ? q.doRecord
+                    : (q.overWriteUserAnswer || q.userAnswer || ''));
+            if (raw === '' || raw === null || raw === undefined) continue;
+            const type = q.type || detectType(card);
+            const value = AI_FILL_TYPES.has(type)
+                ? extractFillRecordValues(raw, card)
+                : decodeUserAnswer(raw, type);
+            if (value === null || value === undefined || value === '') continue;
+            if (Array.isArray(value) && !value.length) continue;
+            const ok = await applyQuestionValue(card, type, value, runId);
+            throwIfCancelled(runId);
+            if (ok) {
+                markAnswered(q, value, card);
+                restoredIds.add(qid);
+            }
+        }
+        return restoredIds;
+    }
+
     // 用标准答案填充当前页面所有题卡（支持组合题递归子题）
     async function fillByAnswerMap(runId, expectedRoute) {
         throwIfCancelled(runId);
-        if (currentRespKey && !assertRouteMatches(expectedRoute, '回填答案')) return { filled: 0, total: 0 };
+        const filledIds = new Set();
+        if (currentRespKey && !assertRouteMatches(expectedRoute, '回填答案')) return { filled: 0, total: 0, filledIds };
         const list = (currentResp && currentResp.questionVOList) || [];
         const pairs = getQuestionCardPairs(list);
-        if (!pairs.length) return { filled: 0, total: 0 };
-        if (!lastAnswerMap.size) return { filled: 0, total: pairs.length };
+        if (!pairs.length) return { filled: 0, total: 0, filledIds };
+        if (!lastAnswerMap.size) return { filled: 0, total: pairs.length, filledIds };
 
         let filled = 0;
         for (let i = 0; i < pairs.length; i++) {
@@ -1721,14 +1819,16 @@ function __TSH_NEW_ENGINE__() {
             const value = AI_FILL_TYPES.has(type) ? normalizeFillAnswer(ans.answer) : decodeAnswer(ans.answer, type);
             if (value === null || value === undefined) continue;
 
-            const ok = (type === TYPE.DROP_PARA || type === TYPE.DROP_IMG)
-                ? await applyDropdownAnswer(card, value, runId)
-                : (type === TYPE.MULTIPLE ? await applyMultipleAnswer(card, value, runId) : applyAnswer(card, type, value));
+            const ok = await applyQuestionValue(card, type, value, runId);
             throwIfCancelled(runId);
-            if (ok) { markAnswered(q, value, card); filled++; }
+            if (ok) {
+                markAnswered(q, value, card);
+                filled++;
+                filledIds.add(String(q.id));
+            }
             await sleep(rnd(120, 260), runId);
         }
-        return { filled, total: pairs.length };
+        return { filled, total: pairs.length, filledIds };
     }
 
     // 取出卡片内各选项对应的"提交值"。
@@ -2148,27 +2248,6 @@ function __TSH_NEW_ENGINE__() {
                     });
                     return any;
                 }
-                case TYPE.MULTIPLE: {
-                    const opts = getOptions(card);
-                    const idxs = resolveOptionIndexes(card, value, opts);
-                    if (!opts.length || !idxs.length) return false;
-                    let any = false;
-                    opts.forEach((opt, i) => {
-                        const shouldCheck = idxs.indexOf(i) >= 0;
-                        const inp = $1('input', opt);
-                        if (inp) {
-                            if (inp.disabled) return;
-                            if (Boolean(inp.checked) !== shouldCheck) {
-                                if (selectOption(opt)) any = true;
-                            } else if (shouldCheck) {
-                                any = true;
-                            }
-                        } else if (shouldCheck) {
-                            if (selectOption(opt)) any = true;
-                        }
-                    });
-                    return any;
-                }
                 case TYPE.FILL:
                 case TYPE.FILL_DIALOG:
                 case TYPE.FILL_IMAGE:
@@ -2197,20 +2276,6 @@ function __TSH_NEW_ENGINE__() {
                         }
                     });
                     return written > 0;
-                }
-                case TYPE.DROP_PARA:
-                case TYPE.DROP_IMG: {
-                    const selects = $('.ant-select', card);
-                    if (!selects.length) return false;
-                    const arr = Array.isArray(value) ? value : [value];
-                    let any = false;
-                    selects.forEach((sel, i) => {
-                        if (arr[i] === undefined || arr[i] === null) return;
-                        clickSeq(sel);
-                        const opt = resolveDropdownOption(findVisibleDropdownOptions(), arr[i], card);
-                        if (opt) { clickSeq(opt); any = true; }
-                    });
-                    return any;
                 }
                 case TYPE.WRITING:
                 case TYPE.TRANSLATE:
@@ -2245,40 +2310,25 @@ function __TSH_NEW_ENGINE__() {
         }
     }
 
-    // 点击提交按钮（antd a-button，文案 Submit；限定在当前可见预览区内）
-    function findSubmitButton() {
+    // 点击提交/重做按钮（antd a-button；限定在当前可见预览区内）
+    function findActionButton(re) {
         const scope = getActivePreviewRoot();
-        const btns = $('button.ant-btn, button', scope);
         let fallback = null;
-        for (const b of btns) {
-            const t = (b.textContent || '').trim();
-            if (/^Submit$/i.test(t) || /^提交$/.test(t)) {
+        for (const b of $('button.ant-btn, button', scope)) {
+            if (re.test((b.textContent || '').trim())) {
                 if (isElementVisible(b)) return b;
                 if (!fallback) fallback = b;
             }
         }
         return fallback;
     }
-    function findRetryButton() {
-        const scope = getActivePreviewRoot();
-        const btns = $('button.ant-btn, button', scope);
-        let fallback = null;
-        for (const b of btns) {
-            const t = (b.textContent || '').trim();
-            if (/^Retry$/i.test(t) || /^重做$/.test(t)) {
-                if (isElementVisible(b)) return b;
-                if (!fallback) fallback = b;
-            }
-        }
-        return fallback;
-    }
+    function findSubmitButton() { return findActionButton(/^(?:Submit|提交)$/i); }
+    function findRetryButton() { return findActionButton(/^(?:Retry|重做)$/i); }
 
     // 提交：优先走页面真实按钮（保证站点状态机同步），失败则回退到直接调接口
-    function _getSubmitPerfEntries() {
-        try {
-            if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') return [];
-            return (performance.getEntriesByType('resource') || []).filter(e => e && e.name && /\/question\/submit\/answer/.test(String(e.name)));
-        } catch (e) { return []; }
+    function _getSubmitPerfState() {
+        syncObservedRoute();
+        return { count: _submitPerfTotal, latest: _lastSubmitPerfEntry };
     }
 
     function _firstVisibleText(sel) {
@@ -2346,9 +2396,9 @@ function __TSH_NEW_ENGINE__() {
             }
 
             // 7) 辅助观察网络层 /question/submit/answer（HTTP >= 400 明确判失败；否则等 DOM 刷新宽限 2 轮）
-            const perfNow = _getSubmitPerfEntries();
-            if (perfNow.length > baseline.submitPerfCount) {
-                const newest = perfNow[perfNow.length - 1];
+            const perfNow = _getSubmitPerfState();
+            if (perfNow.count > baseline.submitPerfCount) {
+                const newest = perfNow.latest;
                 if (newest && typeof newest.responseStatus === 'number' && newest.responseStatus >= 400) {
                     return { ok: false, status: 'failed', reason: 'HTTP ' + newest.responseStatus };
                 }
@@ -2379,7 +2429,7 @@ function __TSH_NEW_ENGINE__() {
                 confirmCount: $('.ant-modal-confirm').filter(isElementVisible).length,
                 errTxt: _firstVisibleText('.ant-message-error, .ant-message-warning, .ant-notification-notice-error'),
                 okTxt: _firstVisibleText('.ant-message-success, .ant-notification-notice-success'),
-                submitPerfCount: _getSubmitPerfEntries().length
+                submitPerfCount: _getSubmitPerfState().count
             };
             status('已触发提交，等待页面确认...');
             clickSeq(btn);
@@ -2587,11 +2637,13 @@ function __TSH_NEW_ENGINE__() {
         return hasEditable();
     }
 
-    function fillRemainingPlaceholders(qs, force) {
+    function fillRemainingPlaceholders(qs, skipIds) {
         const pairs = getQuestionCardPairs(qs);
         if (!pairs.length) return false;
+        const hasSkipSet = skipIds instanceof Set;
         pairs.forEach(({ q, card }) => {
-            if ((!force && hasUserAnswer(q)) || !card) return;
+            if (!card) return;
+            if (hasSkipSet ? skipIds.has(String(q.id)) : (!skipIds && hasUserAnswer(q))) return;
             const t = q.type || detectType(card);
             if (t === TYPE.DRAG_ONE || t === TYPE.DRAG_MANY || t === TYPE.DRAG_FILL) {
                 const rec = buildDragPlaceholderRecord(card, t);
@@ -2634,11 +2686,36 @@ function __TSH_NEW_ENGINE__() {
         if (!Number.isFinite(threshold)) return false;
         const maxCalls = threshold + 3;
 
+        // 保留本节中「已答对的客观题」与「已有作答的主观题（如 AI 答案）」，
+        // 防止点 Retry 切回作答态后被占位答案覆盖。
+        const preservedAnswers = new Map();
+        const snapshotPreserved = (qs, ansMap) => {
+            flattenLeafQuestions(qs).forEach(q => {
+                if (!q || !hasUserAnswer(q)) return;
+                const qid = String(q.id);
+                if (preservedAnswers.has(qid)) return;
+                const a = ansMap ? ansMap.get(toSafeId(q.id)) : null;
+                const kind = gradedKindOf(a);
+                const isAlreadyCorrect = !!(a && Number(a.status) === 1);
+                const isSub = kind === 'subjective' || (kind === null && isSubjective(q));
+                if (isAlreadyCorrect || isSub) {
+                    const raw = (q.doRecord !== undefined && q.doRecord !== null && q.doRecord !== '')
+                        ? q.doRecord
+                        : (q.overWriteUserAnswer || q.userAnswer || '');
+                    if (raw !== '' && raw !== null && raw !== undefined) {
+                        preservedAnswers.set(qid, raw);
+                    }
+                }
+            });
+        };
+
         // 先看服务端有没有已经用 answerStatus === -1 表明这些题不由它自动判分。
         // 若有，试错再多次也拿不到答案，只是白烧提交次数（还可能触发限流）——直接放弃。
         {
             const pre = buildAnswerMap(currentResp);
-            const initLeaves = flattenLeafQuestions((currentResp && currentResp.questionVOList) || questions);
+            const initQs = (currentResp && currentResp.questionVOList) || questions;
+            snapshotPreserved(initQs, pre);
+            const initLeaves = flattenLeafQuestions(initQs);
             const kinds = initLeaves.map(q => gradedKindOf(pre.get(toSafeId(q.id))));
             if (kinds.length && kinds.every(k => k === 'subjective')) {
                 status('这些题服务端不自动判分（answerStatus = -1），试错无法取得答案，跳过轮询');
@@ -2653,6 +2730,7 @@ function __TSH_NEW_ENGINE__() {
             const curQs = (currentResp && currentResp.questionVOList) || questions;
             const leafQs = flattenLeafQuestions(curQs);
             const map = buildAnswerMap(currentResp);
+            snapshotPreserved(curQs, map);
 
             const expectAnswer = (q) => {
                 const a = map.get(toSafeId(q.id));
@@ -2681,26 +2759,30 @@ function __TSH_NEW_ENGINE__() {
             const missing = expected.filter(q => !usable(q));
 
             if (!missing.length) {
-                // 答案已齐 → 先回到作答态（查看态下无法写入），再填入并提交
+                // 答案已齐 → 先回到作答态（查看态下无法写入），再填入官方答案并还原保留答案，最后提交
                 if (!(await ensureEditableState(runId))) {
                     log('无法进入作答态，放弃回填');
                     return false;
                 }
-                const r = await fillByAnswerMap(runId);
-                log('试错取得答案，回填', r);
+                const r = await fillByAnswerMap(runId, route);
+                log('试错取得答案，回填', { filled: r.filled, total: r.total });
                 if (!r.filled) return false;
-                // 若混合节里还有未答的可填主观题（如未开 AI），补齐占位以免被空提交门禁拦下
                 const latestQs = (currentResp && currentResp.questionVOList) || questions;
                 throwIfCancelled(runId);
-                fillRemainingPlaceholders(latestQs);
+                // 还原同节已答对题与主观题（如 AI 答案），避免 Retry 清空 DOM 后丢失或撞空提交门禁
+                const restored = await restoreExistingAnswersToDOM(latestQs, r.filledIds, preservedAnswers, runId);
+                const keepIds = new Set(r.filledIds);
+                restored.forEach(id => keepIds.add(id));
+                // 仅对仍真正未答的可填题（例如未开 AI 的主观题）补齐占位，绝不覆写已填/已保留题
+                fillRemainingPlaceholders(latestQs, keepIds);
                 await sleep(rnd(400, 800), runId);
                 if (flattenLeafQuestions(latestQs).filter(q => !hasUserAnswer(q)).length) return false;
                 if (!assertRouteMatches(route, '回填提交')) return false;
                 return await submitAnswers(runId, route);
             }
 
-            // 若当前处于查看态（显示 Retry 且无 Submit），先点 Retry 回到作答态再填占位，
-            // 避免先发一次必然被服务端拒绝的 apiSubmitAnswer 导致“服务器错误提交失败”
+            // 若当前处于查看态（显示 Retry 且无 Submit），先点 Retry 回到作答态：
+            // 先还原已有作答（保留已答对题与 AI 主观题，也沿用错题旧作答），再仅对空白题补占位。
             const inViewState = !!findRetryButton() && !findSubmitButton();
             if (inViewState) {
                 if (!(await ensureEditableState(runId))) {
@@ -2708,12 +2790,14 @@ function __TSH_NEW_ENGINE__() {
                     return false;
                 }
                 throwIfCancelled(runId);
-                if (!fillRemainingPlaceholders((currentResp && currentResp.questionVOList) || curQs, true)) return false;
+                const latestQs = (currentResp && currentResp.questionVOList) || curQs;
+                const restored = await restoreExistingAnswersToDOM(latestQs, new Set(), preservedAnswers, runId);
+                if (!fillRemainingPlaceholders(latestQs, restored)) return false;
             } else {
                 throwIfCancelled(runId);
                 if (!fillRemainingPlaceholders(curQs)) return false;
             }
-            const stillEmpty = leafQs.filter(q => !hasUserAnswer(q));
+            const stillEmpty = flattenLeafQuestions((currentResp && currentResp.questionVOList) || curQs).filter(q => !hasUserAnswer(q));
             if (stillEmpty.length) {
                 log('试错占位未填满，停止轮询', stillEmpty.map(q => ({ id: q.id, type: q.type })));
                 return false;
@@ -2725,7 +2809,9 @@ function __TSH_NEW_ENGINE__() {
                 log('直接提交失败，尝试点 Retry 后再试错提交');
                 if (await ensureEditableState(runId)) {
                     throwIfCancelled(runId);
-                    fillRemainingPlaceholders((currentResp && currentResp.questionVOList) || curQs, true);
+                    const latestQs = (currentResp && currentResp.questionVOList) || curQs;
+                    const restored = await restoreExistingAnswersToDOM(latestQs, new Set(), preservedAnswers, runId);
+                    fillRemainingPlaceholders(latestQs, restored);
                     await sleep(rnd(400, 800), runId);
                     ok = await submitAnswers(runId, route);
                 }
@@ -2797,14 +2883,6 @@ function __TSH_NEW_ENGINE__() {
     function stopStudyFarm() {
         if (studyTimer) { clearInterval(studyTimer); studyTimer = null; }
         studyCount = 0;
-    }
-
-    // 主动补一次时长上报（可选，用于页面切走等场景的兜底）
-    async function reportStudyTimeOnce() {
-        const r = parseReaderRoute();
-        if (!r || !r.catalogId) return false;
-        const resp = await apiSaveStudyTime(r.bizId, r.contentType, r.catalogId);
-        return !!(resp && resp.code === 200);
     }
 
     // ============================================================================
@@ -2890,6 +2968,27 @@ function __TSH_NEW_ENGINE__() {
             if (Math.abs((Number(media.playbackRate) || 1) - rate) > 0.01) media.playbackRate = rate;
             if (Math.abs((Number(media.defaultPlaybackRate) || 1) - rate) > 0.01) media.defaultPlaybackRate = rate;
         } catch (e) {}
+    }
+
+    // 视频播放策略：直接把进度条拉到末尾（跳过受限播放次数媒体；音频仍保持正常播放）
+    function seekVideoToEnd(v) {
+        if (!v || String(v.tagName || '').toUpperCase() !== 'VIDEO' || isLimitedMedia(v)) return false;
+        const d = Number(v.duration);
+        if (!Number.isFinite(d) || d <= 0) {
+            try { if (v.readyState === 0 && typeof v.load === 'function') v.load(); } catch (e) {}
+            return false;
+        }
+        try {
+            if ((Number(v.currentTime) || 0) < d) {
+                v.currentTime = d;
+                ['seeking', 'seeked', 'timeupdate'].forEach(ev => {
+                    try { v.dispatchEvent(new Event(ev)); } catch (e) {}
+                });
+            }
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
     const _watchedMedia = new WeakSet();
@@ -3059,13 +3158,13 @@ function __TSH_NEW_ENGINE__() {
             String(st.currentContentId) === String(route.contentId) &&
             AUTO_MEDIA_TYPES.has(Number(st.currentType)));
 
-        let media = getContentMediaElements();
+        let allMedia = getContentMediaElements();
         let hasBox = false;
         try {
             const root = getCurrentContentRoot();
             hasBox = !!(root && root.querySelector && root.querySelector('.unit-media-preview, .article-media'));
         } catch (e) {}
-        if (!media.length) {
+        if (!allMedia.length) {
             if (targetIsMedia || hasBox) {
                 status('媒体内容加载中（等待音视频元素）...');
                 return 'wait';
@@ -3073,19 +3172,60 @@ function __TSH_NEW_ENGINE__() {
             return null;
         }
 
+        // 作业/考试中限制播放次数的媒体跳过自动播放、倍速与后台续播
+        const media = allMedia.filter(m => !isLimitedMedia(m));
+        if (!media.length) {
+            status('检测到限制播放次数的媒体（考试/作业），跳过自动播放');
+            return null;
+        }
+
         mediaAutoplayBlocked = false;
+        let videoSeeked = false;
+        const playAttempts = [];
         media.forEach(m => {
             watchMedia(m);
             applyRateToMedia(m);
             if (m.paused && !m.ended && typeof m.play === 'function') {
                 try {
                     const p = m.play();
-                    if (p && typeof p.catch === 'function') {
-                        p.catch(() => { mediaAutoplayBlocked = true; });
+                    if (p && typeof p.then === 'function') {
+                        playAttempts.push(Promise.resolve(p).catch(() => { mediaAutoplayBlocked = true; }));
                     }
                 } catch (e) { mediaAutoplayBlocked = true; }
             }
+            if (seekVideoToEnd(m)) videoSeeked = true;
         });
+        if (playAttempts.length) {
+            await new Promise((resolve, reject) => {
+                let settled = false;
+                const runSig = getRunSignal(runId);
+                const cleanup = () => {
+                    clearTimeout(tid);
+                    if (runSig && typeof runSig.removeEventListener === 'function') {
+                        runSig.removeEventListener('abort', onAbort);
+                    }
+                };
+                const done = () => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    resolve();
+                };
+                const onAbort = () => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(makeCancelError());
+                };
+                const tid = setTimeout(done, 300);
+                if (runSig) {
+                    if (runSig.aborted) { onAbort(); return; }
+                    if (typeof runSig.addEventListener === 'function') runSig.addEventListener('abort', onAbort, { once: true });
+                }
+                Promise.all(playAttempts).then(done, done);
+            });
+            throwIfCancelled(runId);
+        }
 
         let maxProgress = 0;
         let anyEnded = false;
@@ -3100,7 +3240,9 @@ function __TSH_NEW_ENGINE__() {
         });
 
         if (anyEnded || maxProgress > 50) {
-            status('媒体播放进度 ' + Math.floor(maxProgress) + '%（站点判定：>50% 即完成）');
+            status(videoSeeked
+                ? '视频进度已直接拉至末尾（' + Math.floor(maxProgress) + '%，站点判定：>50% 即完成）'
+                : '媒体播放进度 ' + Math.floor(maxProgress) + '%（站点判定：>50% 即完成）');
             // 给站点自己的完成队列留一点时间，再用同一接口兜底标记；随后才允许推进。
             await sleep(rnd(600, 900), runId);
             throwIfCancelled(runId);
@@ -3514,6 +3656,8 @@ function __TSH_NEW_ENGINE__() {
         if (st.lastTarget === targetKey || String(next.contentId) === String(r && r.contentId)) {
             st.stuck = (st.stuck || 0) + 1;
             if (next.contentId) st.done = Array.from(new Set((st.done || []).concat([String(next.contentId)])));
+            if (next.catalogId) st.startCatalogId = next.catalogId;
+            if (next.contentId) st.startContentId = next.contentId;
             setAutoRun(st, runId);
             log('跳转目标未生效，跳过该项', { targetKey, current: r && r.contentId, stuck: st.stuck });
             if (st.stuck >= 5) { stopRun('自动刷课：连续多次未见推进，已停止', runId); return false; }
@@ -3529,7 +3673,7 @@ function __TSH_NEW_ENGINE__() {
             if (!(getAutoRun() || {}).active) return false;
             st.done = Array.from(new Set((st.done || []).concat([String(next.contentId)])));
             st.startCatalogId = next.catalogId;
-            st.startContentId = null;
+            st.startContentId = next.contentId || null;
             st.currentContentId = null;
             st.currentType = null;
             setAutoRun(st, runId);
@@ -3541,7 +3685,7 @@ function __TSH_NEW_ENGINE__() {
         st.stuck = 0;
         st.lastTarget = targetKey;
         st.startCatalogId = next.catalogId;
-        st.startContentId = null;
+        st.startContentId = next.contentId || null;
         throwIfCancelled(runId);
         // 记录本次跳转目标，下一页面据此识别“这是媒体项，需要真实播放”
         st.currentContentId = next.contentId;
@@ -3649,17 +3793,33 @@ function __TSH_NEW_ENGINE__() {
         return Array.from(set).slice(0, limit || 6);
     }
 
-    async function selfCheck() {
+    async function selfCheck(opts) {
+        const maskIds = !!(opts && opts.maskIds);
         const out = [];
         const route = parseReaderRoute();
+        const displayPath = maskIds
+            ? location.pathname
+                .replace(/\/reader\/([^/]+)\/\d+/i, '/reader/$1/{bizId}')
+                .replace(/\/my_course\/\d+/i, '/my_course/{courseId}')
+            : location.pathname;
+        const displaySearch = maskIds
+            ? (location.search || '').replace(/([?&](?:catalogId|contentId|courseId|bizId|userId)=)\d+/gi, '$1{id}')
+            : (location.search || '');
+        const displayRoute = (route && maskIds)
+            ? Object.assign({}, route, {
+                bizId: route.bizId ? '{bizId}' : route.bizId,
+                catalogId: route.catalogId != null ? '{catalogId}' : route.catalogId,
+                contentId: route.contentId != null ? '{contentId}' : route.contentId
+            })
+            : route;
 
         out.push('== 环境 ==');
-        out.push('URL: ' + location.pathname + (location.search || ''));
+        out.push('URL: ' + displayPath + displaySearch);
         out.push('脚本版本: v' + SCRIPT_VERSION + '（' + detectEnvironment().kind + ' 引擎）');
         out.push('');
 
         out.push('== 路由 ==');
-        out.push(route ? JSON.stringify(route) : '未匹配阅读器路由：' + location.pathname);
+        out.push(displayRoute ? JSON.stringify(displayRoute) : '未匹配阅读器路由：' + displayPath);
         out.push('');
 
         // 判分策略 —— 决定反复提交的后果，是作答策略的前提
@@ -3826,14 +3986,16 @@ function __TSH_NEW_ENGINE__() {
         return probes.some(s => $1(s)) === true;
     }
 
-    async function reportIssue(reason) {
+    async function reportIssue(reason, isTest) {
         if (!reportConfig.enabled || !reportConfig.owner || !reportConfig.repo || !reportConfig.token ||
             reportConfig.consent !== true || reportConfig.consentVersion !== '1.0') return false;
         const now = Date.now();
-        if (now - reportConfig.lastReport < 86400000) return false;
+        if (!isTest && now - reportConfig.lastReport < 86400000) return false;
 
-        const title = '[自动报告] 清华社刷课脚本可能失效 v' + SCRIPT_VERSION;
-        const pathMasked = location.pathname.replace(/\/reader\/([^/]+)\/\d+/, '/reader/$1/{bizId}');
+        const title = (isTest ? '[测试报告] ' : '[自动报告] ') + '清华社刷课脚本可能失效 v' + SCRIPT_VERSION;
+        const pathMasked = location.pathname
+            .replace(/\/reader\/([^/]+)\/\d+/i, '/reader/$1/{bizId}')
+            .replace(/\/my_course\/\d+/i, '/my_course/{courseId}');
         const body = [
             '**脚本版本**：v' + SCRIPT_VERSION,
             '**站点**：' + location.origin,
@@ -3846,14 +4008,14 @@ function __TSH_NEW_ENGINE__() {
             '<details><summary>结构自检</summary>',
             '',
             '```',
-            (await selfCheck()).slice(0, 3000),
+            (await selfCheck({ maskIds: true })).slice(0, 3000),
             '```',
             '</details>'
         ].join('\n');
 
         try {
             const resp = await httpPost(
-                'https://api.github.com/repos/' + reportConfig.owner + '/' + reportConfig.repo + '/issues',
+                'https://api.github.com/repos/' + encodeURIComponent(reportConfig.owner) + '/' + encodeURIComponent(reportConfig.repo) + '/issues',
                 {
                     'Authorization': 'Bearer ' + reportConfig.token,
                     'Content-Type': 'application/json',
@@ -3864,9 +4026,11 @@ function __TSH_NEW_ENGINE__() {
                 30000
             );
             if (resp.ok) {
-                reportConfig.lastReport = now;
-                saveReportConfig();
-                status('已自动上报 issue（24h 内不再重复）');
+                if (!isTest) {
+                    reportConfig.lastReport = now;
+                    saveReportConfig();
+                }
+                status(isTest ? '测试 issue 已发送' : '已自动上报 issue（24h 内不再重复）');
                 return true;
             }
             status('上报失败（HTTP ' + resp.status + '，检查 token 权限）');
@@ -3879,6 +4043,9 @@ function __TSH_NEW_ENGINE__() {
     // ============================================================================
 
     let running = false;
+    let starting = false;
+    let oneBusy = false;
+    let oneRunId = 0;
     let timer = null;
     let roundCount = 0;
     let noProgressRounds = 0;
@@ -4111,10 +4278,22 @@ function __TSH_NEW_ENGINE__() {
 
             if (redoList.length) {
                 status('本节有 ' + redoList.length + ' 题答错且服务端已下发标准答案，重做覆盖');
+                // 预先保存本节已有作答（如主观题或已答对客观题），防止点 Retry 后 DOM 清空撞前端门禁
+                const redoPreserved = new Map();
+                leafQuestions.forEach(q => {
+                    if (!q || !hasUserAnswer(q)) return;
+                    const raw = (q.doRecord !== undefined && q.doRecord !== null && q.doRecord !== '')
+                        ? q.doRecord
+                        : (q.overWriteUserAnswer || q.userAnswer || '');
+                    if (raw !== '' && raw !== null && raw !== undefined) redoPreserved.set(String(q.id), raw);
+                });
                 if (await ensureEditableState(runId)) {
-                    const rr = await fillByAnswerMap(runId);
-                    log('重做回填', rr);
+                    const rr = await fillByAnswerMap(runId, route);
+                    log('重做回填', { filled: rr.filled, total: rr.total });
                     if (rr.filled) {
+                        const latestRedoQs = (currentResp && currentResp.questionVOList) || questions;
+                        await restoreExistingAnswersToDOM(latestRedoQs, rr.filledIds, redoPreserved, runId);
+                        throwIfCancelled(runId);
                         await sleep(rnd(400, 800), runId);
                         if (!isRouteStill(route)) { stopRun('检测到页面章节已切换，已停止操作以防数据错配', runId); return 'stop'; }
                         const redoRes = await submitAnswersDetailed(runId, route);
@@ -4257,6 +4436,7 @@ function __TSH_NEW_ENGINE__() {
         // 若由已过期的旧任务调用，禁止它停掉新启动的任务
         if (runId && isRunCancelled(runId)) return;
         running = false;
+        if (!runId || oneRunId === runId) { oneRunId = 0; oneBusy = false; }
         cancelActiveRun();
         if (timer) { clearTimeout(timer); timer = null; }
         setAutoRun(null);                        // 停止时一并清掉跨页状态
@@ -4422,8 +4602,6 @@ function __TSH_NEW_ENGINE__() {
         mkDrag($1('#b6-hd'), panel);
         mkDrag($1('#b6-s-hd'), sp);
 
-        let starting = false;
-        let oneBusy = false;
         $1('#b6-start').addEventListener('click', async () => {
             const b = $1('#b6-start');
             if (running || (getAutoRun() || {}).active) { starting = false; stopRun('已停止'); return; }
@@ -4493,9 +4671,10 @@ function __TSH_NEW_ENGINE__() {
         }
         $1('#b6-one').addEventListener('click', async () => {
             if (running || starting) { status('自动刷课运行中，请先停止'); return; }
-            if (oneBusy) { cancelActiveRun(); oneBusy = false; status('已取消当前单轮执行'); return; }
+            if (oneBusy) { oneRunId = 0; oneBusy = false; cancelActiveRun(); status('已取消当前单轮执行'); return; }
             oneBusy = true;
             const { id: runId } = beginRun();
+            oneRunId = runId;
             status('执行一轮...');
             try {
                 const res = await doOneRound(runId);
@@ -4506,7 +4685,8 @@ function __TSH_NEW_ENGINE__() {
                     status('执行异常：' + (e && e.message ? e.message : e));
                 }
             } finally {
-                if (_activeRunId === runId) { _activeRunId = 0; oneBusy = false; }
+                if (oneRunId === runId) { oneRunId = 0; oneBusy = false; }
+                if (_activeRunId === runId) { _activeRunId = 0; }
             }
         });
         $1('#b6-x').addEventListener('click', () => {
@@ -4598,10 +4778,41 @@ function __TSH_NEW_ENGINE__() {
         $1('#b6-rp-repo').value = reportConfig.repo;
         $1('#b6-rp-token').value = reportConfig.token;
         $1('#b6-rp-consent').addEventListener('click', () => {
-            reportConfig.consent = true;
-            reportConfig.consentVersion = '1.0';
-            saveReportConfig(); syncRp();
-            status('已授权失效上报（仍默认关闭）');
+            if ($1('#b6-consent')) return;
+            const m = document.createElement('div');
+            m.id = 'b6-consent';
+            m.style.cssText = 'position:fixed;inset:0;background:rgba(30,40,50,.5);z-index:2147483647;display:flex;align-items:center;justify-content:center;font:13px/1.7 "Microsoft YaHei",system-ui,sans-serif';
+            m.innerHTML =
+                '<div style="width:420px;max-width:92vw;background:#F7F9FB;border:1px solid #CBD6E0;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);overflow:hidden">' +
+                '<div style="background:#33475C;color:#F0F4F7;padding:12px 16px;font-weight:600;font-size:14px;letter-spacing:1px">知情同意书</div>' +
+                '<div style="padding:14px 16px;color:#2B3A49;max-height:55vh;overflow:auto">' +
+                '<p style="margin:0 0 8px">开启失效上报或 AI 补答后，脚本可能向第三方发送以下数据，请确认后授权：</p>' +
+                '<ol style="padding-left:18px;margin:0 0 8px">' +
+                '<li>失效自动上报：核心 DOM 连续 10 轮未命中时向您配置的 GitHub 仓库发 issue。内容仅含脚本版本、站点构建版本、已打码路径与脱敏后的结构自检（不含账号、课程 ID 或题目正文），24 小时内去重。</li>' +
+                '<li>AI 补答（可选）：启用后，主观题文本将发送至您自行配置的 AI 服务商。</li>' +
+                '<li>凭据存储：AI Key 与 GitHub Token 优先保存在油猴隔离存储（GM_setValue），仍建议使用最小权限令牌。</li>' +
+                '</ol>' +
+                '<p style="margin:0">授权后仍<strong>默认关闭</strong>自动上报，可随时在设置中开关。</p>' +
+                '</div>' +
+                '<div style="padding:12px 16px;border-top:1px solid #E3E8EE;display:flex;gap:8px;justify-content:flex-end">' +
+                '<button id="b6-consent-no" style="padding:7px 14px;background:#fff;color:#5A6B7A;border:1px solid #CBD6E0;border-radius:5px;cursor:pointer">拒绝</button>' +
+                '<button id="b6-consent-yes" style="padding:7px 14px;background:#3D6B99;color:#fff;border:none;border-radius:5px;cursor:pointer;font-weight:600">同意并继续</button>' +
+                '</div></div>';
+            document.body.appendChild(m);
+            $1('#b6-consent-yes').addEventListener('click', () => {
+                reportConfig.consent = true;
+                reportConfig.consentVersion = '1.0';
+                saveReportConfig(); syncRp();
+                m.remove();
+                status('已授权失效上报（仍默认关闭）');
+            });
+            $1('#b6-consent-no').addEventListener('click', () => {
+                reportConfig.consent = false;
+                reportConfig.consentVersion = '';
+                saveReportConfig(); syncRp();
+                m.remove();
+                status('已拒绝失效上报授权');
+            });
         });
         $1('#b6-rp-save').addEventListener('click', () => {
             reportConfig.enabled = $1('#b6-rp-en').checked;
@@ -4618,7 +4829,7 @@ function __TSH_NEW_ENGINE__() {
             reportConfig.token = $1('#b6-rp-token').value.trim();
             saveReportConfig();
             status('发送测试 issue...');
-            const ok = await reportIssue('手动测试上报');
+            const ok = await reportIssue('手动测试上报', true);
             status(ok ? '测试 issue 已发送' : '测试失败（检查 owner/repo/token）');
         });
 
@@ -4640,7 +4851,8 @@ function __TSH_NEW_ENGINE__() {
         }
     }
 
-    // 播放设置与媒体控制器（后台/多开/倍速）
+    // 资源监听与媒体控制器（SPA 路由感知 / 后台 / 多开 / 倍速）
+    initResourceObserver();
     try { loadPlaybackConfig(); } catch (e) {}
     initPlaybackController();
 
@@ -4658,6 +4870,7 @@ function __TSH_NEW_ENGINE__() {
         const ctx = currentCourseId();
         if (ctx && st.courseId && String(ctx) !== String(st.courseId)) return;
         setTimeout(() => {
+            if (running || starting || oneBusy) return;
             if (!(getAutoRun() || {}).active) return;
             const { id: runId } = beginRun();
             const b = $1('#b6-start');
@@ -4682,6 +4895,68 @@ function __TSH_OLD_ENGINE__() {
     const $1 = (s, p) => (p || document).querySelector(s);
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const rnd = (a, b) => a + Math.floor(Math.random() * (b - a));
+    const PAGE_WIN = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
+
+    // 隔离存储（优先 GM_getValue/GM_setValue，避免密钥暴露在页面 localStorage，并与新版引擎共享配置）
+    function secretGet(key) {
+        try {
+            if (typeof GM_getValue === 'function') {
+                const v = GM_getValue(key, null);
+                if (v !== null && v !== undefined && v !== '') return String(v);
+                try {
+                    const legacy = localStorage.getItem(key);
+                    if (legacy) {
+                        if (typeof GM_setValue === 'function') GM_setValue(key, legacy);
+                        localStorage.removeItem(key);
+                        return legacy;
+                    }
+                } catch (e) {}
+                return null;
+            }
+            return localStorage.getItem(key);
+        } catch (e) { return null; }
+    }
+    function secretSet(key, val) {
+        try {
+            const s = String(val);
+            if (typeof GM_setValue === 'function') {
+                GM_setValue(key, s);
+                try { localStorage.removeItem(key); } catch (e) {}
+                return;
+            }
+            localStorage.setItem(key, s);
+        } catch (e) {}
+    }
+
+    // 跨域 POST（优先 GM_xmlhttpRequest 绕过 CORS，测试/无权限环境回退 fetch）
+    async function httpPost(url, headers, body, timeoutMs) {
+        if (typeof GM_xmlhttpRequest === 'function') {
+            return new Promise((resolve, reject) => {
+                GM_xmlhttpRequest({
+                    method: 'POST',
+                    url: url,
+                    headers: headers,
+                    data: body,
+                    timeout: timeoutMs || 30000,
+                    onload: r => resolve({
+                        ok: r.status >= 200 && r.status < 300,
+                        status: r.status,
+                        text: async () => String(r.responseText || ''),
+                        json: async () => JSON.parse(r.responseText || '{}')
+                    }),
+                    onerror: () => reject(new Error('网络错误')),
+                    ontimeout: () => { const err = new Error('请求超时'); err.name = 'AbortError'; reject(err); }
+                });
+            });
+        }
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), timeoutMs || 30000);
+        try {
+            return await fetch(url, { method: 'POST', headers: headers, body: body, signal: ctrl.signal });
+        } finally {
+            clearTimeout(t);
+        }
+    }
 
     const WORDS = ['good', 'well', 'nice', 'great', 'fine', 'best', 'better', 'happy', 'easy', 'hard', 'true', 'right', 'morning', 'evening', 'work', 'study', 'play', 'talk', 'listen', 'speak', 'English'];
     const rw = () => WORDS[rnd(0, WORDS.length)];
@@ -4728,17 +5003,17 @@ function __TSH_OLD_ENGINE__() {
 
     // ================= 脚本有效性检测 + GitHub Issue 上报 =================
     // 用途：开源托管时，若网站改版导致脚本失效，自动向 GitHub 发 issue（需用户同意；24h 去重防刷）
-    const SCRIPT_VERSION = '2.4.0'; // 与 @version 保持一致
+    const SCRIPT_VERSION = '2.4.0-fix'; // 与 @version 保持一致
     const REPORT_KEY = 'tsh_auto_brush_report';
     let reportConfig = { consent: null, consentVersion: '', enabled: false, owner: '', repo: '', token: '', lastReport: 0 };
     function loadReportConfig() {
         try {
-            const s = localStorage.getItem(REPORT_KEY);
+            const s = secretGet(REPORT_KEY);
             if (s) reportConfig = Object.assign(reportConfig, JSON.parse(s));
         } catch (e) {}
     }
     function saveReportConfig() {
-        try { localStorage.setItem(REPORT_KEY, JSON.stringify(reportConfig)); } catch (e) {}
+        try { secretSet(REPORT_KEY, JSON.stringify(reportConfig)); } catch (e) {}
     }
     // 知情同意书：首次启用弹出（默认不授权上报；同意后才显示并可用上报设置，仍默认关闭）
     function showConsentModal(force) {
@@ -4756,7 +5031,7 @@ function __TSH_OLD_ENGINE__() {
             '<ol style="padding-left:18px;margin:0 0 8px">' +
             '<li>失效自动上报：网站改版导致脚本失效时，可自动向 GitHub 提交 issue。内容仅含脚本版本、打码页面路径、检测结果、时间，24 小时内同版本仅上报一次。</li>' +
             '<li>AI 答题（可选）：启用后，题目文本发送至您自行配置的 AI 服务商。</li>' +
-            '<li>凭据存储：AI Key 与 GitHub Token 明文保存在本地浏览器 localStorage，建议使用最小权限令牌。</li>' +
+            '<li>凭据存储：AI Key 与 GitHub Token 优先保存在油猴隔离存储（GM_setValue），建议使用最小权限令牌。</li>' +
             '</ol>' +
             '<p style="margin:0">默认<strong>不启用</strong>失效自动上报；授权后仍可在设置面板随时开关或撤销。</p>' +
             '</div>' +
@@ -4835,11 +5110,11 @@ function __TSH_OLD_ENGINE__() {
         return probes.some(s => $1(s)) === true;
     }
     // 上报 GitHub issue（24h 去重）
-    async function reportIssue(reason) {
+    async function reportIssue(reason, isTest) {
         if (!reportConfig.enabled || !reportConfig.owner || !reportConfig.repo || !reportConfig.token || reportConfig.consent !== true || reportConfig.consentVersion !== '1.0') return false;
         const now = Date.now();
-        if (now - reportConfig.lastReport < 86400000) return false; // 24h 去重
-        const title = '[自动报告] 清华社刷课脚本可能失效 v' + SCRIPT_VERSION;
+        if (!isTest && now - reportConfig.lastReport < 86400000) return false; // 24h 去重
+        const title = (isTest ? '[测试报告] ' : '[自动报告] ') + '清华社刷课脚本可能失效 v' + SCRIPT_VERSION;
         // 打码页面：剥离 query/hash，数字型课程/用户 ID 替换为占位符（公开 issue 可见，防泄漏）
         const pathMasked = location.pathname
             .replace(/course-study-student\/\d+\/(\d+)/, 'course-study-student/{bookId}/{courseId}')
@@ -4854,20 +5129,23 @@ function __TSH_OLD_ENGINE__() {
             '**原因**：' + (reason || '脚本失效检测触发')
         ].join('\n');
         try {
-            const resp = await fetch('https://api.github.com/repos/' + reportConfig.owner + '/' + reportConfig.repo + '/issues', {
-                method: 'POST',
-                headers: {
+            const resp = await httpPost(
+                'https://api.github.com/repos/' + encodeURIComponent(reportConfig.owner) + '/' + encodeURIComponent(reportConfig.repo) + '/issues',
+                {
                     'Authorization': 'Bearer ' + reportConfig.token,
                     'Content-Type': 'application/json',
                     'Accept': 'application/vnd.github+json',
                     'X-GitHub-Api-Version': '2022-11-28'
                 },
-                body: JSON.stringify({ title: title, body: body })
-            });
+                JSON.stringify({ title: title, body: body }),
+                30000
+            );
             if (resp.ok) {
-                reportConfig.lastReport = now;
-                saveReportConfig();
-                status('已自动上报 issue（24h 内不再重复）');
+                if (!isTest) {
+                    reportConfig.lastReport = now;
+                    saveReportConfig();
+                }
+                status(isTest ? '测试 issue 已发送' : '已自动上报 issue（24h 内不再重复）');
                 return true;
             }
             status('上报失败（HTTP ' + resp.status + '，检查 token 权限）');
@@ -4883,12 +5161,12 @@ function __TSH_OLD_ENGINE__() {
     let aiConfig = { enabled: false, baseUrl: '', apiKey: '', model: '' };
     function loadAiConfig() {
         try {
-            const s = localStorage.getItem(AI_STORAGE_KEY);
+            const s = secretGet(AI_STORAGE_KEY);
             if (s) aiConfig = Object.assign(aiConfig, JSON.parse(s));
         } catch (e) {}
     }
     function saveAiConfig() {
-        try { localStorage.setItem(AI_STORAGE_KEY, JSON.stringify(aiConfig)); } catch (e) {}
+        try { secretSet(AI_STORAGE_KEY, JSON.stringify(aiConfig)); } catch (e) {}
     }
     function aiEnabled() {
         return !!(aiConfig.enabled && aiConfig.baseUrl && aiConfig.apiKey && aiConfig.model);
@@ -4897,20 +5175,18 @@ function __TSH_OLD_ENGINE__() {
     async function aiAsk(prompt) {
         if (!aiEnabled()) return null;
         const url = aiConfig.baseUrl.replace(/\/+$/, '') + '/chat/completions';
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 15000);
         try {
-            const resp = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + aiConfig.apiKey },
-                body: JSON.stringify({
+            const resp = await httpPost(
+                url,
+                { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + aiConfig.apiKey },
+                JSON.stringify({
                     model: aiConfig.model,
                     messages: [{ role: 'user', content: prompt }],
                     temperature: 0.1,
                     max_tokens: 1024
                 }),
-                signal: ctrl.signal
-            });
+                15000
+            );
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
             const content = data && data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : '';
@@ -4919,24 +5195,23 @@ function __TSH_OLD_ENGINE__() {
             // 网络超时 / 连接失败 / 限流等：提示并回退试错法（不中断答题）
             status('AI 请求失败（' + (e.name === 'AbortError' ? '超时' : '网络/连接') + '），已回退试错法');
             return null;
-        } finally {
-            clearTimeout(timer);
         }
     }
 
     // ================= 成绩查询与学习时长（综合成绩） =================
-    // 请求签名（与站点拦截器同算法；依赖页面暴露的 window.CryptoJS）
+    // 请求签名（与站点拦截器同算法；依赖宿主页面暴露的 CryptoJS）
     function makeSigned(url) {
         try {
             const cu = JSON.parse(localStorage.getItem('tsinghuayingyu-front.currUser') || '{}');
-            if (!cu.id || typeof window.CryptoJS === 'undefined') return null;
+            const cryptoLib = PAGE_WIN.CryptoJS || window.CryptoJS || (typeof CryptoJS !== 'undefined' ? CryptoJS : null);
+            if (!cu.id || !cryptoLib || !cryptoLib.MD5) return null;
             const f = (crypto.randomUUID ? crypto.randomUUID() : 'x'.repeat(36));
             const rid = Math.floor(100000 + Math.random() * 900000) + '';
             const m = url + (url.indexOf('?') > -1 ? '&' : '?')
                 + 'clientTime=' + f + '&diResU=' + cu.id + '&diLoohcs=' + cu.schoolId
                 + '&version=3.0.149&request_id=' + rid;
             const x = m.split('?')[1].split('&').map(k => k.split('=')[0]).sort().join('');
-            return { url: m, sign: CryptoJS.MD5((cu.serverTime || '') + f + x + cu.id).toString() };
+            return { url: m, sign: cryptoLib.MD5((cu.serverTime || '') + f + x + cu.id).toString() };
         } catch (e) { return null; }
     }
     function getCourseId() {
@@ -4991,20 +5266,25 @@ function __TSH_OLD_ENGINE__() {
     let studyReport = null;   // 捕获的 {method, url, sign}（每次页面上报自动刷新）
     let studyTimer = null;
     let studyCount = 0;
+    let studyHooked = false;
     function hookStudyReport() {
+        if (studyHooked) return;
         try {
-            const origOpen = XMLHttpRequest.prototype.open;
-            const origSet = XMLHttpRequest.prototype.setRequestHeader;
-            const origSend = XMLHttpRequest.prototype.send;
-            XMLHttpRequest.prototype.open = function (m, u) { this.__m = m; this.__u = u; this.__h = {}; return origOpen.apply(this, arguments); };
-            XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+            const XHR = PAGE_WIN.XMLHttpRequest || XMLHttpRequest;
+            if (!XHR || !XHR.prototype) return;
+            studyHooked = true;
+            const origOpen = XHR.prototype.open;
+            const origSet = XHR.prototype.setRequestHeader;
+            const origSend = XHR.prototype.send;
+            XHR.prototype.open = function (m, u) { this.__m = m; this.__u = u; this.__h = {}; return origOpen.apply(this, arguments); };
+            XHR.prototype.setRequestHeader = function (k, v) {
                 if (!this.__h) this.__h = {};
                 if (k.toLowerCase() === 'sign') this.__h.sign = v;
                 return origSet.apply(this, arguments);
             };
-            XMLHttpRequest.prototype.send = function (b) {
+            XHR.prototype.send = function (b) {
                 // 每次捕获刷新（不一次性锁死），确保拿到最新 URL+sign，且校验 sign 存在
-                if (this.__u && this.__u.indexOf('studyTimeCountNew') > -1 && this.__h.sign) {
+                if (this.__u && this.__u.indexOf('studyTimeCountNew') > -1 && this.__h && this.__h.sign) {
                     studyReport = { method: this.__m || 'GET', url: this.__u, sign: this.__h.sign };
                 }
                 return origSend.apply(this, arguments);
@@ -5226,11 +5506,6 @@ function __TSH_OLD_ENGINE__() {
             groups = boxes;
         }
         return groups;
-    }
-
-    function optionLetter(orderText) {
-        const m = (orderText || '').match(/[A-Ha-h]/);
-        return m ? m[0].toUpperCase() : null;
     }
 
     // 点击某组的第 idx 个选项（单选点击 p，实测有效）
@@ -5607,7 +5882,7 @@ function __TSH_OLD_ENGINE__() {
         if (v && v.duration && v.duration > 5) { try { v.currentTime = v.duration - 1; } catch (e) {} }
         // Aliplayer 直接跳结尾
         try {
-            const player = window['player'] || null;
+            const player = PAGE_WIN['player'] || window['player'] || null;
             if (player && player.seek) player.seek(player.getDuration ? player.getDuration() - 1 : 999999);
         } catch (e) {}
         await sleep(rnd(3000, 5000));
@@ -5857,7 +6132,11 @@ function __TSH_OLD_ENGINE__() {
     }
     function setBusy(b) {
         const btns = $('#b6-root button');
-        btns.forEach(btn => { btn.disabled = b; btn.style.opacity = b ? '0.6' : '1'; });
+        btns.forEach(btn => {
+            if (btn.id === 'b6-start') return; // 保持停止按钮始终可点击
+            btn.disabled = b;
+            btn.style.opacity = b ? '0.6' : '1';
+        });
     }
 
     function mkUI() {
@@ -5915,7 +6194,6 @@ function __TSH_OLD_ENGINE__() {
             '  <div id="b6-set-btn" title="设置">设置</div>' +
             '  <div id="b6-x">&times;</div>' +
             '</div>' +
-            '<div id="b6-reopen" title="展开面板">R</div>' +
             '<div id="b6-bd">' +
             '  <div id="b6-status">就绪</div>' +
             '  <div class="b6-group">' +
@@ -5931,6 +6209,12 @@ function __TSH_OLD_ENGINE__() {
             '  </div>' +
             '</div>';
         root.appendChild(panel);
+
+        const reopenBtn = document.createElement('div');
+        reopenBtn.id = 'b6-reopen';
+        reopenBtn.setAttribute('title', '展开面板');
+        reopenBtn.textContent = 'R';
+        root.appendChild(reopenBtn);
 
         // 独立设置面板（从主面板"设置"按钮打开）
         const sp = document.createElement('div');
@@ -5975,19 +6259,23 @@ function __TSH_OLD_ENGINE__() {
         const scoreBtn = $1('#b6-score'), farmBtn = $1('#b6-farm'), scoreOut = $1('#b6-score-out');
 
         // 拖动
-        let dragging = false, dx = 0, dy = 0, px = 0, py = 0;
-        hd.addEventListener('pointerdown', e => {
-            dragging = true; dx = e.clientX; dy = e.clientY;
-            px = panel.offsetLeft; py = panel.offsetTop;
-            e.preventDefault();
-        });
-        document.addEventListener('pointermove', e => {
-            if (!dragging) return;
-            panel.style.left = (px + e.clientX - dx) + 'px';
-            panel.style.top = (py + e.clientY - dy) + 'px';
-            panel.style.right = 'auto';
-        });
-        document.addEventListener('pointerup', () => { dragging = false; });
+        const mkDrag = (handle, target) => {
+            let dragging = false, dx = 0, dy = 0, px = 0, py = 0;
+            handle.addEventListener('pointerdown', e => {
+                dragging = true; dx = e.clientX; dy = e.clientY;
+                px = target.offsetLeft; py = target.offsetTop;
+                e.preventDefault();
+            });
+            document.addEventListener('pointermove', e => {
+                if (!dragging) return;
+                target.style.left = (px + e.clientX - dx) + 'px';
+                target.style.top = (py + e.clientY - dy) + 'px';
+                target.style.right = 'auto';
+            });
+            document.addEventListener('pointerup', () => { dragging = false; });
+        };
+        mkDrag(hd, panel);
+        mkDrag($1('#b6-s-hd'), sPanel);
 
         startBtn.addEventListener('click', () => {
             if (running) {
@@ -6020,22 +6308,6 @@ function __TSH_OLD_ENGINE__() {
             sPanel.style.display = sPanel.style.display === 'none' ? 'block' : 'none';
         });
         sX.addEventListener('click', () => { sPanel.style.display = 'none'; });
-        {
-            let dragging = false, dx = 0, dy = 0, px = 0, py = 0;
-            const sHd = $1('#b6-s-hd');
-            sHd.addEventListener('pointerdown', e => {
-                dragging = true; dx = e.clientX; dy = e.clientY;
-                px = sPanel.offsetLeft; py = sPanel.offsetTop;
-                e.preventDefault();
-            });
-            document.addEventListener('pointermove', e => {
-                if (!dragging) return;
-                sPanel.style.left = (px + e.clientX - dx) + 'px';
-                sPanel.style.top = (py + e.clientY - dy) + 'px';
-                sPanel.style.right = 'auto';
-            });
-            document.addEventListener('pointerup', () => { dragging = false; });
-        }
         // 上报授权入口：重新弹出知情同意书
         $1('#b6-rp-consent').addEventListener('click', () => showConsentModal(true));
         // 使用引导入口
@@ -6106,7 +6378,7 @@ function __TSH_OLD_ENGINE__() {
             reportConfig.token = $1('#b6-rp-token').value.trim();
             saveReportConfig();
             status('发送测试 issue...');
-            const ok = await reportIssue('手动测试上报');
+            const ok = await reportIssue('手动测试上报', true);
             status(ok ? '测试 issue 已发送' : '测试失败（检查 owner/repo/token 权限）');
         });
 
@@ -6152,19 +6424,19 @@ function __TSH_OLD_ENGINE__() {
 
     // 供排错使用：在 Console 里执行 window.__TSH_BRUSH__ 可查看状态
     globalThis.__TSH_BRUSH__ = {
-        version: '2.4.0',
+        version: '2.4.0-fix',
         engine: isNewSite ? 'new' : (isLegacySite ? 'legacy' : 'idle'),
         path: path
     };
 
     if (isNewSite) {
-        try { console.log('[刷课] 检测到新版站点，启动新版引擎 v2.4.0'); } catch (e) {}
+        try { console.log('[刷课] 检测到新版站点，启动新版引擎 v2.4.0-fix'); } catch (e) {}
         __TSH_NEW_ENGINE__();
         return;
     }
 
     if (isLegacySite) {
-        try { console.log('[刷课] 检测到旧站 /legacy/，启动旧站引擎 v2.4.0'); } catch (e) {}
+        try { console.log('[刷课] 检测到旧站 /legacy/，启动旧站引擎 v2.4.0-fix'); } catch (e) {}
         __TSH_OLD_ENGINE__();
         return;
     }
