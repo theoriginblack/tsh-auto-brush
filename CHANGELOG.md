@@ -2,7 +2,7 @@
 
 本项目基于 [WASD258-jpg/tsh-auto-brush](https://github.com/WASD258-jpg/tsh-auto-brush) `v2.3.0`（GPL-3.0-only）修改并继续以 `GPL-3.0-only` 协议发布。
 
-## v2.4.0-fix (2026-12-24)
+## v2.4.1 (2026-12-24)
 
 ### 修复（高优先级审计修复）
 - **试错与重做保留已有作答**：`retryUntilAnswer()` 与 `doOneRound()` 的 `redoList` 在点击 `Retry` 切回作答态后，先还原已答对客观题与 AI 主观题等既有作答到 DOM，仅对空白/未还原题补占位，移除无条件 `force = true` 覆写，避免混合节里 AI 主观题被 `'a'` 覆盖或留空撞站点提交门禁。
